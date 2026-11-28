@@ -391,6 +391,7 @@ fn settings_mode(dev: &mut Reterminal, state: &mut State, via: Via, gestures: &R
     }
     crate::sleep::set_settings_mode(true);
     let started = Instant::now();
+    let mut radio_logged = Instant::now();
     let idle_limit = Duration::from_secs(app::SETTINGS_IDLE_SECS);
     let secs = loop {
         let pressed = match gestures.recv_timeout(Duration::from_secs(1)).map(app::in_settings) {
@@ -409,6 +410,10 @@ fn settings_mode(dev: &mut Reterminal, state: &mut State, via: Via, gestures: &R
             }
             Ok(_) | Err(_) => false,
         };
+        if radio_logged.elapsed() >= Duration::from_secs(60) {
+            crate::portal::log_radio();
+            radio_logged = Instant::now();
+        }
         let idle = portal.idle() >= idle_limit;
         let over = started.elapsed() >= SETTINGS_MAX;
         let installed = portal.installed();

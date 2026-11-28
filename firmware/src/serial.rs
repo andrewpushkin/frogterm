@@ -175,6 +175,7 @@ fn act(line: &str, upload: &mut Upload) {
     }
     match parse_command(line) {
         Some(Command::Version) => log::info!("serial: frogterm {}", crate::ota::version()),
+        Some(Command::Wifi) => crate::portal::log_radio(),
         Some(Command::Gesture(g)) if in_window => to_boot(BootEvent(g)),
         Some(Command::Gesture(g)) => {
             let (Gesture::Press(p) | Gesture::Hold(p)) = g;

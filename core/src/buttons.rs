@@ -130,6 +130,8 @@ pub enum Command {
     Gesture(Gesture),
     /// `version`: print the firmware's version.
     Version,
+    /// `wifi`: print the radio's state (mode, network, channel, power).
+    Wifi,
 }
 
 /// The command a serial line asks for, if any.
@@ -144,6 +146,7 @@ pub fn parse_command(line: &str) -> Option<Command> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match words.as_slice() {
         ["version"] => Some(Command::Version),
+        ["wifi"] => Some(Command::Wifi),
         [b] => button(b).map(|p| Command::Gesture(Gesture::Press(p))),
         ["hold", b] => button(b).filter(|p| *p != Press::Previous).map(|p| Command::Gesture(Gesture::Hold(p))),
         _ => None,
@@ -316,6 +319,7 @@ mod tests {
         assert_eq!(parse_command("hold  right"), Some(Command::Gesture(Gesture::Hold(Press::Next))));
         assert_eq!(parse_command("hold left"), None, "left has no hold");
         assert_eq!(parse_command("version"), Some(Command::Version));
+        assert_eq!(parse_command("wifi"), Some(Command::Wifi));
         assert_eq!(parse_command(""), None);
         assert_eq!(parse_command("blue"), None);
     }

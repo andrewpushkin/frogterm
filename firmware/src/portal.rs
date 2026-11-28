@@ -12,8 +12,11 @@ use esp_idf_svc::hal::modem::Modem;
 use esp_idf_svc::http::server::{Configuration as ServerConfig, EspHttpConnection, EspHttpServer, Request};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
+use esp_idf_svc::ipv4::{self, Mask, RouterConfiguration, Subnet};
+use esp_idf_svc::netif::{EspNetif, NetifConfiguration, NetifStack};
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
-use esp_idf_svc::wifi::{AccessPointConfiguration, AuthMethod, BlockingWifi, Configuration, EspWifi};
+use esp_idf_svc::sys;
+use esp_idf_svc::wifi::{AccessPointConfiguration, AuthMethod, BlockingWifi, Configuration, EspWifi, WifiDriver};
 use frogterm_core::app::{self, Via};
 use frogterm_core::config::Config;
 use frogterm_core::portal;
@@ -74,6 +77,7 @@ impl Portal {
         let installed = Arc::new(AtomicBool::new(false));
         let server = serve(nvs, last_request.clone(), installed.clone())?;
         log::info!("settings page at {address} (Wi-Fi {network_name})");
+        log_radio();
         Ok(Portal { _server: server, network, last_request, installed, network_name, address })
     }
 
@@ -106,9 +110,20 @@ fn now_ms() -> u32 {
     crate::sleep::ms() as u32
 }
 
-/// The device's own open network.
+/// The device's own open network, at `app::AP_ADDRESS` (192.168.4.1; the
+/// library's default would be 192.168.71.1).
 fn access_point(modem: Modem<'static>, sysloop: EspSystemEventLoop, nvs: EspDefaultNvsPartition) -> Result<BlockingWifi<EspWifi<'static>>> {
-    let mut wifi = BlockingWifi::wrap(EspWifi::new(modem, sysloop.clone(), Some(nvs))?, sysloop)?;
+    let ap_netif = EspNetif::new_with_conf(&NetifConfiguration {
+        ip_configuration: Some(ipv4::Configuration::Router(RouterConfiguration {
+            subnet: Subnet { gateway: std::net::Ipv4Addr::new(192, 168, 4, 1), mask: Mask(24) },
+            dhcp_enabled: true,
+            ..Default::default()
+        })),
+        ..NetifConfiguration::wifi_default_router()
+    })?;
+    let driver = WifiDriver::new(modem, sysloop.clone(), Some(nvs))?;
+    let wifi = EspWifi::wrap_all(driver, EspNetif::new(NetifStack::Sta)?, ap_netif)?;
+    let mut wifi = BlockingWifi::wrap(wifi, sysloop)?;
     wifi.set_configuration(&Configuration::AccessPoint(AccessPointConfiguration {
         ssid: app::AP_SSID.try_into().map_err(|_| anyhow!("access point name too long"))?,
         auth_method: AuthMethod::None,
@@ -118,7 +133,41 @@ fn access_point(modem: Modem<'static>, sysloop: EspSystemEventLoop, nvs: EspDefa
     }))?;
     wifi.start().context("start the access point")?;
     wifi.wait_netif_up().context("access point address")?;
+    let ip = wifi.wifi().ap_netif().get_ip_info().map(|i| i.ip.to_string()).unwrap_or_default();
+    log::info!("access point up at {ip}");
     Ok(wifi)
+}
+
+/// The radio as it is now (for finding Wi-Fi problems): mode, the access
+/// point's name, channel and hidden flag, transmit power, phones joined.
+pub fn log_radio() {
+    // SAFETY: plain ESP-IDF getters into our own variables; errors leave zeros
+    unsafe {
+        let mut mode: sys::wifi_mode_t = 0;
+        if sys::esp_wifi_get_mode(&mut mode) != sys::ESP_OK {
+            log::info!("radio: Wi-Fi off");
+            return;
+        }
+        let (mut primary, mut second) = (0u8, 0 as sys::wifi_second_chan_t);
+        sys::esp_wifi_get_channel(&mut primary, &mut second);
+        let mut power: i8 = 0;
+        sys::esp_wifi_get_max_tx_power(&mut power);
+        let mut cfg: sys::wifi_config_t = Default::default();
+        sys::esp_wifi_get_config(sys::wifi_interface_t_WIFI_IF_AP, &mut cfg);
+        let ap = cfg.ap;
+        let ssid = String::from_utf8_lossy(&ap.ssid[..(ap.ssid_len as usize).min(32)]).into_owned();
+        let mut stations: sys::wifi_sta_list_t = Default::default();
+        sys::esp_wifi_ap_get_sta_list(&mut stations);
+        log::info!(
+            "radio: mode {mode} (1 station, 2 access point, 3 both), channel {primary}/{second}, tx power {:.1} dBm; access point {ssid:?} channel {} hidden {} auth {} max {}, {} phone(s) joined",
+            f32::from(power) / 4.0,
+            ap.channel,
+            ap.ssid_hidden,
+            ap.authmode,
+            ap.max_connection,
+            stations.num
+        );
+    }
 }
 
 /// The page on port 80: a firmware upload goes to `ota::install`, every
