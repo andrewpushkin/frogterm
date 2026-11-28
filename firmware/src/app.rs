@@ -41,6 +41,9 @@ const ATTEMPTS: usize = 3;
 /// Stack of the download threads (TLS handshake needs ~10 KB).
 const BG_STACK: usize = 24 * 1024;
 
+/// NVS: settings mode to open at the next start (1 own Wi-Fi, 2 home Wi-Fi).
+const SETTINGS_VIA_KEY: &str = "settings_via";
+
 /// `app::State` and the last access point, kept in NVS between wakes.
 struct Nvs {
     nvs: EspNvs<NvsDefault>,
@@ -79,6 +82,19 @@ impl Nvs {
         };
         let cfg = crate::settings::load(&nvs);
         Ok((Nvs { nvs, last_ap }, state, cfg))
+    }
+
+    /// Settings mode to open after a restart (`switch_settings`), once.
+    fn take_settings_via(&mut self) -> Option<Via> {
+        let via = match self.nvs.get_u8(SETTINGS_VIA_KEY).ok().flatten() {
+            Some(1) => Some(Via::AccessPoint),
+            Some(2) => Some(Via::HomeWifi),
+            _ => None,
+        };
+        if via.is_some() {
+            let _ = self.nvs.remove(SETTINGS_VIA_KEY);
+        }
+        via
     }
 
     fn save(&mut self, s: &State) {
@@ -235,7 +251,7 @@ fn run_inner() -> Result<std::convert::Infallible> {
     crate::sleep::buttons_to_gpio();
     // the serial console; right after a power-on (a reset) a typed button is
     // the one that woke the device, a typed settings file is stored
-    let typed = crate::serial::boot(crate::serial::start(wake == Wake::PowerOn));
+    let typed = crate::serial::boot(crate::serial::start(wake == Wake::PowerOn && crate::sleep::power_on_reset()));
     // a button acts on release; held 10 s, green or right opens settings mode
     let gesture = match wake {
         Wake::Button(p) => Some(crate::sleep::gesture_after_wake(p)),
@@ -269,7 +285,10 @@ fn run_inner() -> Result<std::convert::Infallible> {
     log::info!("room {room:?} (°C, %RH)");
     log::info!("RTC {rtc_now:?}");
 
+    // settings mode switched to the other network restarts into it
+    let switched = nvs.take_settings_via();
     let next = match (gesture, &cfg) {
+        _ if switched.is_some() => Next::Settings(switched.unwrap_or(Via::AccessPoint)),
         (Some(Gesture::Hold(p)), _) => app::via_for(p).map_or(Next::Wake(wake), Next::Settings),
         // nothing to run on: the settings page, on the device's own Wi-Fi
         (_, None) if wake != Wake::Timer => Next::Settings(Via::AccessPoint),
@@ -374,7 +393,22 @@ fn settings_mode(dev: &mut Reterminal, state: &mut State, via: Via, gestures: &R
     let started = Instant::now();
     let idle_limit = Duration::from_secs(app::SETTINGS_IDLE_SECS);
     let secs = loop {
-        let pressed = gestures.recv_timeout(Duration::from_secs(1)).is_ok();
+        let pressed = match gestures.recv_timeout(Duration::from_secs(1)).map(app::in_settings) {
+            Ok(app::InSettings::Finish) => {
+                dev.beep(beep::PRESS);
+                true
+            }
+            // a hold: settings mode on that network; the radio cannot change
+            // its mode in this wake, so the chip restarts into it
+            Ok(app::InSettings::Open(v)) if v != via => {
+                log::info!("settings mode: switching to {v:?}");
+                let _ = dev.nvs.nvs.set_u8(SETTINGS_VIA_KEY, if v == Via::AccessPoint { 1 } else { 2 });
+                crate::sleep::set_settings_mode(false);
+                portal.close();
+                crate::ota::restart();
+            }
+            Ok(_) | Err(_) => false,
+        };
         let idle = portal.idle() >= idle_limit;
         let over = started.elapsed() >= SETTINGS_MAX;
         let installed = portal.installed();

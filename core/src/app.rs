@@ -279,9 +279,24 @@ pub fn settings_failed(dev: &mut impl Device, state: &mut State, now: Option<i64
     secs
 }
 
-/// The gesture that ends settings mode: green, pressed or held.
-pub fn ends_settings(g: Gesture) -> bool {
-    matches!(g, Gesture::Press(Press::Update) | Gesture::Hold(Press::Update))
+/// What a gesture does in settings mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InSettings {
+    /// Green pressed: settings mode ends (the sync with the settings follows).
+    Finish,
+    /// Green or right held 10 s: settings mode on this network (as from sleep).
+    Open(Via),
+    /// Anything else: the busy pips.
+    Busy,
+}
+
+/// What `g` does in settings mode: the same holds as from sleep, green to finish.
+pub fn in_settings(g: Gesture) -> InSettings {
+    match g {
+        Gesture::Press(Press::Update) => InSettings::Finish,
+        Gesture::Hold(p) => via_for(p).map_or(InSettings::Busy, InSettings::Open),
+        Gesture::Press(_) => InSettings::Busy,
+    }
 }
 
 /// Settings mode ended with usable settings: a full sync (as after a green
@@ -1102,12 +1117,12 @@ mod tests {
     }
 
     #[test]
-    fn green_ends_settings() {
-        assert!(ends_settings(Gesture::Press(Press::Update)));
-        assert!(ends_settings(Gesture::Hold(Press::Update)));
-        assert!(!ends_settings(Gesture::Press(Press::Next)));
-        assert!(!ends_settings(Gesture::Hold(Press::Next)));
-        assert!(!ends_settings(Gesture::Press(Press::Previous)));
+    fn in_settings_mode_green_finishes_and_holds_choose_the_network() {
+        assert_eq!(in_settings(Gesture::Press(Press::Update)), InSettings::Finish);
+        assert_eq!(in_settings(Gesture::Hold(Press::Update)), InSettings::Open(Via::AccessPoint));
+        assert_eq!(in_settings(Gesture::Hold(Press::Next)), InSettings::Open(Via::HomeWifi));
+        assert_eq!(in_settings(Gesture::Press(Press::Next)), InSettings::Busy);
+        assert_eq!(in_settings(Gesture::Press(Press::Previous)), InSettings::Busy);
     }
 
     #[test]

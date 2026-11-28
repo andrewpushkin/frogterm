@@ -253,7 +253,11 @@ button is down: holding green or right for 10 s opens settings mode (below).
   network and the address. The page has every setting; Save checks them
   (the device needs `wifi_ssid`) and stores them. The Wi-Fi password and
   secret calendar links are never shown: left as they are, they stay.
-- **Press green** to finish: the device syncs with the new settings (after
+- In settings mode **hold green 10 s** to switch to the device's own
+  network, **hold right 10 s** to switch to the home Wi-Fi (the device
+  restarts into it; useful when the router keeps Wi-Fi devices apart and the
+  page on the home Wi-Fi cannot be reached).
+- **Press green** to finish (a chirp): the device syncs with the new settings (after
   the panel's 3-minute rest). With settings that still cannot be used, green
   gets three low beeps and settings mode stays. Nobody on the page for
   15 min finishes too (an hour at most); with unusable settings the device

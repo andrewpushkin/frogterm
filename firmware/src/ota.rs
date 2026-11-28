@@ -169,9 +169,9 @@ pub fn auto_update(net: &mut Net, nvs: &EspNvs<NvsDefault>) -> bool {
     }
 }
 
-/// Starts the firmware that was just installed.
+/// Restarts the chip (into a firmware just installed, or a settings mode).
 pub fn restart() -> ! {
-    log::info!("restarting into the new firmware");
+    log::info!("restarting");
     // SAFETY: plain ESP-IDF restart
     unsafe { sys::esp_restart() }
 }

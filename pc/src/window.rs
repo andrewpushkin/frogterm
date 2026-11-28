@@ -11,6 +11,7 @@ use anyhow::{anyhow, Result};
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle, RoundedRectangle};
+use frogterm_core::app;
 use frogterm_core::app::Led;
 use frogterm_core::buttons::{Gesture, Holds, Press, ALL};
 use frogterm_core::framebuf::{FrameBuffer, HEIGHT, WIDTH};
@@ -91,7 +92,7 @@ pub enum Route {
 /// ends it.
 pub fn route(g: Gesture, busy: bool, settings: bool) -> Route {
     match g {
-        Gesture::Press(Press::Update) | Gesture::Hold(Press::Update) if settings => Route::Send,
+        _ if settings && app::in_settings(g) != app::InSettings::Busy => Route::Send,
         _ if busy || settings => Route::BusyPips,
         _ => Route::Send,
     }
@@ -389,7 +390,7 @@ mod tests {
         assert_eq!(route(Tap(Press::Update), true, true), Route::Send, "green ends settings mode");
         assert_eq!(route(Hold(Press::Update), true, true), Route::Send);
         assert_eq!(route(Tap(Press::Next), true, true), Route::BusyPips);
-        assert_eq!(route(Hold(Press::Next), true, true), Route::BusyPips);
+        assert_eq!(route(Hold(Press::Next), true, true), Route::Send, "right held: settings on the home Wi-Fi");
         assert_eq!(route(Tap(Press::Previous), true, true), Route::BusyPips);
     }
 

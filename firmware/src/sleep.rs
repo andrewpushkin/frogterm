@@ -39,6 +39,12 @@ pub fn buttons_to_gpio() {
     }
 }
 
+/// A real power-on (or a reset from the USB port), not one of the
+/// firmware's own restarts (an update, a switch of settings mode).
+pub fn power_on_reset() -> bool {
+    unsafe { sys::esp_reset_reason() == sys::esp_reset_reason_t_ESP_RST_POWERON }
+}
+
 /// Why the chip restarted, if it was a crash (panic, watchdog, brownout)
 /// rather than a power-on or a wake from deep sleep.
 pub fn crash_reset() -> Option<&'static str> {
@@ -120,7 +126,7 @@ pub fn spawn_gesture_listener() -> Receiver<Gesture> {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(20));
             let Some(g) = holds.poll(levels(), ms()) else { continue };
-            if SETTINGS_MODE.load(Ordering::Relaxed) && app::ends_settings(g) {
+            if SETTINGS_MODE.load(Ordering::Relaxed) && app::in_settings(g) != app::InSettings::Busy {
                 let _ = tx.send(g);
             } else {
                 let (Gesture::Press(p) | Gesture::Hold(p)) = g;

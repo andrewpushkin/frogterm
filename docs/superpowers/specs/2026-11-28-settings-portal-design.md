@@ -83,6 +83,9 @@ first, the firmware follows.
 - The panel shows a settings screen: title, network name, page address, and
   "press green to finish". Drawn by `core/` (same screen in the emulator).
 - The **LED is on** for the whole of settings mode.
+- In settings mode (owner, later): a 10-s hold of green or right switches
+  to that network's settings mode, as from sleep (the device restarts into
+  it); a green press finishes, with the press chirp.
 - **Green press** → leave settings mode: the page server and Wi-Fi stop, and a
   normal green-button sync runs with the (possibly new) settings. Side presses
   in settings mode are ignored with the busy pips.

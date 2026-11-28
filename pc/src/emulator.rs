@@ -349,7 +349,7 @@ impl Emulated {
 
     /// Settings mode: serves the page until green is pressed (or nobody
     /// opened it for `SETTINGS_IDLE_SECS`) with usable settings.
-    fn settings(&mut self, state: &mut State, via: Via, gestures: &Receiver<Gesture>) -> SettingsEnd {
+    fn settings(&mut self, state: &mut State, mut via: Via, gestures: &Receiver<Gesture>) -> SettingsEnd {
         if let Err(secs) = self.open_settings(state, via) {
             return SettingsEnd::Failed(secs);
         }
@@ -358,9 +358,26 @@ impl Emulated {
         let idle = Duration::from_secs(app::SETTINGS_IDLE_SECS);
         let mut last_request = Instant::now();
         let end = loop {
-            let finish = match gestures.try_recv() {
-                Ok(g) if app::ends_settings(g) => true,
-                Ok(_) | Err(TryRecvError::Empty) => false,
+            let finish = match gestures.try_recv().map(app::in_settings) {
+                Ok(app::InSettings::Finish) => {
+                    self.beep(beep::PRESS);
+                    true
+                }
+                // a hold: settings mode on that network instead
+                Ok(app::InSettings::Open(v)) => {
+                    self.server = Some(server);
+                    if let Err(secs) = self.open_settings(state, v) {
+                        self.ui.set_settings(false);
+                        return SettingsEnd::Failed(secs);
+                    }
+                    via = v;
+                    let Some(s) = self.server.take() else { return SettingsEnd::Failed(frogterm_core::schedule::when_time_unknown()) };
+                    server = s;
+                    last_request = Instant::now();
+                    log::info!("settings mode now via {via:?}");
+                    false
+                }
+                Ok(app::InSettings::Busy) | Err(TryRecvError::Empty) => false,
                 Err(TryRecvError::Disconnected) => break SettingsEnd::Closed,
             };
             let timed_out = last_request.elapsed() >= idle;
