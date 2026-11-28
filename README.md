@@ -116,6 +116,9 @@ A POSIX TZ string; the default is Israel, `IST-2IDT,M3.4.4/26,M10.5.0`
 (UTC+2, summer time UTC+3 from the Friday before the last Sunday of March to
 the last Sunday of October). The device sets its clock from the internet on
 every Wi-Fi connection; this string only turns UTC into local time.
+On the settings page the time zone is a list of common zones by name (it
+writes their POSIX string); a string of your own in `config.toml` shows
+there as "Other" and stays.
 
 ### Wi-Fi: `wifi_ssid`, `wifi_password`
 

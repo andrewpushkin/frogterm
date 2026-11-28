@@ -32,12 +32,66 @@ enum Kind {
     /// A checkbox (on by default): the page sends a hidden "off" and, when
     /// ticked, "on" after it.
     Bool,
+    /// The time zone: a drop-down of `TIME_ZONES` (Israel by default).
+    Zone,
+}
+
+/// The time zones on the page: a name and its POSIX TZ string (what the
+/// settings keep); Israel, the default, first.
+pub const TIME_ZONES: &[(&str, &str)] = &[
+    ("Israel (Jerusalem, Tel Aviv)", crate::tz::ISRAEL),
+    ("UTC", "UTC0"),
+    ("UK, Ireland, Portugal (London, Dublin, Lisbon)", "GMT0BST,M3.5.0/1,M10.5.0"),
+    ("Central Europe (Berlin, Paris, Rome, Madrid, Warsaw)", "CET-1CEST,M3.5.0,M10.5.0/3"),
+    ("Eastern Europe (Kyiv, Athens, Helsinki, Bucharest, Nicosia)", "EET-2EEST,M3.5.0/3,M10.5.0/4"),
+    ("South Africa (Johannesburg)", "SAST-2"),
+    ("Moscow, Istanbul, Minsk", "MSK-3"),
+    ("Gulf (Dubai, Abu Dhabi)", "<+04>-4"),
+    ("Pakistan (Karachi)", "PKT-5"),
+    ("India (Delhi, Mumbai)", "IST-5:30"),
+    ("Thailand, Vietnam (Bangkok, Hanoi)", "<+07>-7"),
+    ("China, Singapore (Beijing, Singapore)", "CST-8"),
+    ("Japan, Korea (Tokyo, Seoul)", "JST-9"),
+    ("Australia East (Sydney, Melbourne)", "AEST-10AEDT,M10.1.0,M4.1.0/3"),
+    ("Australia Queensland (Brisbane)", "AEST-10"),
+    ("New Zealand (Auckland)", "NZST-12NZDT,M9.5.0,M4.1.0/3"),
+    ("Brazil, Argentina (Sao Paulo, Buenos Aires)", "<-03>3"),
+    ("US Eastern (New York, Toronto)", "EST5EDT,M3.2.0,M11.1.0"),
+    ("US Central (Chicago, Dallas)", "CST6CDT,M3.2.0,M11.1.0"),
+    ("Mexico (Mexico City)", "CST6"),
+    ("US Mountain (Denver)", "MST7MDT,M3.2.0,M11.1.0"),
+    ("Arizona (Phoenix)", "MST7"),
+    ("US Pacific (Los Angeles, Vancouver)", "PST8PDT,M3.2.0,M11.1.0"),
+    ("Alaska (Anchorage)", "AKST9AKDT,M3.2.0,M11.1.0"),
+    ("Hawaii (Honolulu)", "HST10"),
+];
+
+/// The drop-down's options, `current` selected (a string not in the list
+/// stays as "Other: …").
+fn zone_options(current: &str) -> String {
+    let mut out = String::new();
+    let mut found = false;
+    for (label, posix) in TIME_ZONES {
+        let selected = !found && *posix == current;
+        found |= selected;
+        out.push_str(&format!(
+            "<option value=\"{}\"{}>{}</option>",
+            html_escape(posix),
+            if selected { " selected" } else { "" },
+            html_escape(label)
+        ));
+    }
+    if !found {
+        let c = html_escape(current);
+        out.push_str(&format!("<option value=\"{c}\" selected>Other: {c}</option>"));
+    }
+    out
 }
 
 /// Every setting on the page, in its order.
 const FIELDS: [(&str, Kind); 15] = [
     ("album_url", Kind::Text),
-    ("timezone", Kind::Text),
+    ("timezone", Kind::Zone),
     ("city", Kind::Text),
     ("place_name", Kind::Text),
     ("latitude", Kind::Number),
@@ -111,6 +165,9 @@ fn save(form: &[(String, String)], current: &str, host: &Host) -> (Response, Opt
             // on, as by default, and not written yet: the file stays as it is
             Kind::Bool if input == "on" && !stored.iter().any(|(k, _)| k == key) => continue,
             Kind::Bool => Some(Value::Bool(input == "on")),
+            // Israel, as by default, and not written yet: the file stays as it is
+            Kind::Zone if input.trim() == crate::tz::ISRAEL && !stored.iter().any(|(k, _)| k == key) => continue,
+            Kind::Zone => Some(input.trim()).filter(|s| !s.is_empty()).map(|s| Value::Str(s.to_string())),
             Kind::Secret if input.is_empty() => continue,
             Kind::Secret => Some(Value::Str(input.to_string())),
             Kind::Text => Some(input.trim()).filter(|s| !s.is_empty()).map(|s| Value::Str(s.to_string())),
@@ -202,6 +259,10 @@ fn page(text: &str, host: &Host, message: Message) -> Response {
         "message" => html_escape(msg),
         "message_class" => class.to_string(),
         "firmware_version" => html_escape(host.firmware),
+        "timezone_options" => zone_options(match get("timezone") {
+            Some(Value::Str(s)) => s,
+            _ => crate::tz::ISRAEL,
+        }),
         // a checkbox, on unless set to false
         name if name.ends_with("_checked") => {
             if matches!(get(name.trim_end_matches("_checked")), Some(Value::Bool(false))) { "" } else { "checked" }.to_string()
@@ -468,6 +529,48 @@ mod tests {
         assert!(text.contains("show_boxes = false"), "{text}");
         let (r, _) = handle("GET", "/", b"", &text, &host(true));
         assert!(r.body.contains("name=\"show_boxes\" value=\"on\" >"), "shown off");
+    }
+
+    #[test]
+    fn the_time_zone_is_a_list_with_israel_by_default() {
+        let (r, _) = handle("GET", "/", b"", FILE, &host(true));
+        assert!(r.body.contains("<select name=\"timezone\""), "a drop-down");
+        assert!(r.body.contains(&format!("<option value=\"{}\" selected>", crate::tz::ISRAEL)), "Israel when not set");
+        let europe = TIME_ZONES.iter().find(|(l, _)| l.starts_with("Central Europe")).unwrap().1;
+        let set = format!("{FILE}timezone = \"{europe}\"\n");
+        let (r, _) = handle("GET", "/", b"", &set, &host(true));
+        assert!(r.body.contains(&format!("<option value=\"{europe}\" selected>")));
+        assert_eq!(r.body.matches(" selected>").count(), 1, "one choice");
+        let custom = format!("{FILE}timezone = \"<+0530>-5:30\"\n");
+        let (r, _) = handle("GET", "/", b"", &custom, &host(true));
+        assert!(
+            r.body.contains("<option value=\"&lt;+0530&gt;-5:30\" selected>Other: &lt;+0530&gt;-5:30</option>"),
+            "a custom string stays"
+        );
+    }
+
+    #[test]
+    fn saving_the_default_zone_leaves_the_file_alone() {
+        let f: Vec<_> = unchanged().into_iter().map(|(k, v)| (k, if k == "timezone" { crate::tz::ISRAEL } else { v })).collect();
+        assert_eq!(save(&f).1.unwrap(), FILE, "Israel and not set: nothing written");
+        let europe = TIME_ZONES.iter().find(|(l, _)| l.starts_with("Central Europe")).unwrap().1;
+        let f: Vec<_> = unchanged().into_iter().map(|(k, v)| (k, if k == "timezone" { europe } else { v })).collect();
+        assert!(save(&f).1.unwrap().contains(&format!("timezone = \"{europe}\"")));
+    }
+
+    #[test]
+    fn every_listed_zone_works() {
+        let (mut labels, mut strings) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for (label, posix) in TIME_ZONES {
+            assert!(crate::tz::Zone::parse(posix).is_some(), "{label}: {posix}");
+            assert!(labels.insert(label), "{label} twice");
+            // two entries with one string: the second could never show as chosen
+            assert!(strings.insert(posix), "{posix} twice");
+        }
+        assert_eq!(TIME_ZONES[0].1, crate::tz::ISRAEL, "the default first");
+        let sydney = crate::tz::Zone::parse(TIME_ZONES.iter().find(|(l, _)| l.contains("Sydney")).unwrap().1).unwrap();
+        assert_eq!(sydney.offset(1_768_000_000), 11 * 3600, "January: summer time");
+        assert_eq!(sydney.offset(1_783_000_000), 10 * 3600, "July: winter");
     }
 
     #[test]
