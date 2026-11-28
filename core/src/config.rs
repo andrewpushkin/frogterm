@@ -296,7 +296,7 @@ pub struct Config {
     /// iCal links ("secret address in iCal format" or a public one), merged.
     pub calendars: Vec<String>,
     /// Boxes over the photo: 100 = solid white, lower = photo shows through
-    /// (lightened by this percentage), 0 = fully transparent. Default 30 (70 %
+    /// (lightened by this percentage), 0 = fully transparent. Default 70 (30 %
     /// see-through).
     pub overlay_opacity: u8,
     /// Device only: Wi-Fi network.
@@ -366,7 +366,7 @@ impl Config {
             latitude: num("latitude", get("latitude"))?,
             longitude: num("longitude", get("longitude"))?,
             calendars: list("calendars")?.unwrap_or_default(),
-            overlay_opacity: num("overlay_opacity", get("overlay_opacity"))?.unwrap_or(30),
+            overlay_opacity: num("overlay_opacity", get("overlay_opacity"))?.unwrap_or(70),
             wifi_ssid: text("wifi_ssid")?,
             wifi_password: text("wifi_password")?,
             update_times: list("update_times")?.unwrap_or_else(default_times),
@@ -469,7 +469,7 @@ mod tests {
     fn the_boxes_are_shown_unless_turned_off_and_a_toggle_flips_them() {
         let base = "# mine\nalbum_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
         assert!(Config::parse(base).unwrap().show_boxes, "on by default");
-        assert_eq!(Config::parse(base).unwrap().overlay_opacity, 30, "the boxes 70 % see-through by default");
+        assert_eq!(Config::parse(base).unwrap().overlay_opacity, 70, "the boxes 30 % see-through by default");
         let (off, shown) = toggle_show_boxes(base).unwrap();
         assert!(!shown && !Config::parse(&off).unwrap().show_boxes);
         assert!(off.starts_with("# mine\n"), "comments stay");
@@ -530,9 +530,9 @@ mod tests {
     }
 
     #[test]
-    fn overlay_opacity_defaults_to_30_and_is_a_percentage() {
+    fn overlay_opacity_defaults_to_70_and_is_a_percentage() {
         let base = "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
-        assert_eq!(Config::parse(base).unwrap().overlay_opacity, 30);
+        assert_eq!(Config::parse(base).unwrap().overlay_opacity, 70);
         assert_eq!(Config::parse(&format!("{base}overlay_opacity = 60\n")).unwrap().overlay_opacity, 60);
         assert!(Config::parse(&format!("{base}overlay_opacity = 101\n")).is_err());
     }
