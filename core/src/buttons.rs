@@ -3,10 +3,11 @@
 /// Green button: a stored photo not seen yet, or a new batch once all were
 /// seen (and Wi-Fi when needed).
 pub const GREEN_GPIO: u32 = 3;
-/// Side buttons: browse the stored photos without Wi-Fi. Checked on the
-/// device: the left button is GPIO4, the right one GPIO5.
-pub const PREVIOUS_GPIO: u32 = 4;
-pub const NEXT_GPIO: u32 = 5;
+/// Side buttons: browse the stored photos without Wi-Fi. Read on the device
+/// with the screen facing you: the right button (next; held 10 s: settings
+/// on the home Wi-Fi) is GPIO4, the left one (previous) GPIO5.
+pub const PREVIOUS_GPIO: u32 = 5;
+pub const NEXT_GPIO: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
@@ -182,6 +183,9 @@ mod tests {
 
     #[test]
     fn wake_pin_tells_the_button() {
+        // read on the owner's device (screen facing you): right is GPIO4
+        assert_eq!(press_from_pins(1 << 4), Some(Press::Next), "the right button");
+        assert_eq!(press_from_pins(1 << 5), Some(Press::Previous), "the left button");
         assert_eq!(press_from_pins(1 << GREEN_GPIO), Some(Press::Update));
         assert_eq!(press_from_pins(1 << NEXT_GPIO), Some(Press::Next));
         assert_eq!(press_from_pins(1 << PREVIOUS_GPIO), Some(Press::Previous));

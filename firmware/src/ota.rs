@@ -27,10 +27,18 @@ pub fn version() -> &'static str {
 /// This firmware works (it reached a planned deep sleep): keep it. A new
 /// firmware that never gets here is rolled back at the next restart.
 pub fn confirm() {
-    // SAFETY: plain ESP-IDF call; an error only means nothing to confirm
-    // (e.g. a flash layout without update slots)
+    // SAFETY: plain ESP-IDF calls; only a new firmware on trial needs it
+    // (asking for the USB-flashed factory one logs an error)
     unsafe {
-        sys::esp_ota_mark_app_valid_cancel_rollback();
+        let running = sys::esp_ota_get_running_partition();
+        let mut state: sys::esp_ota_img_states_t = 0;
+        if !running.is_null()
+            && sys::esp_ota_get_state_partition(running, &mut state) == sys::ESP_OK
+            && state == sys::esp_ota_img_states_t_ESP_OTA_IMG_PENDING_VERIFY
+        {
+            sys::esp_ota_mark_app_valid_cancel_rollback();
+            log::info!("the new firmware works: kept");
+        }
     }
 }
 
