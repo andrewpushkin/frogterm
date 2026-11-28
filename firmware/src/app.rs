@@ -80,6 +80,11 @@ impl Nvs {
             },
             pending_sync: nvs.get_u8("pending_sync")? == Some(1),
             plain_stock: nvs.get_u8("plain_stock")? == Some(1),
+            firmware: {
+                let mut buf = [0u8; 48];
+                nvs.get_str("fw_version", &mut buf)?.unwrap_or_default().to_string()
+            },
+            updated_at: nvs.get_i64("updated_at")?,
         };
         let cfg = crate::settings::load(&nvs);
         Ok((Nvs { nvs, last_ap }, state, cfg))
@@ -109,6 +114,10 @@ impl Nvs {
         let _ = nvs.set_u8("ready_beep", s.ready_beep.map_or(0, |ok| if ok { 1 } else { 2 }));
         let _ = nvs.set_u8("pending_sync", u8::from(s.pending_sync));
         let _ = nvs.set_u8("plain_stock", u8::from(s.plain_stock));
+        let _ = nvs.set_str("fw_version", &s.firmware);
+        if let Some(t) = s.updated_at {
+            let _ = nvs.set_i64("updated_at", t);
+        }
         if let Some(t) = s.last_refresh {
             let _ = nvs.set_i64("refreshed", t);
         }
@@ -393,6 +402,7 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         photo_batch: cfg.photo_batch,
         opacity: cfg.overlay_opacity,
         show_boxes: cfg.show_boxes,
+        firmware: crate::ota::version(),
         place: cfg.label(),
         panel_rest: true,
     })
@@ -412,7 +422,7 @@ fn settings_mode(dev: &mut Reterminal, state: &mut State, via: Via, gestures: &R
             return app::settings_failed(dev, state, dev.now());
         }
     };
-    if let Err(e) = app::show_settings(dev, state, &portal.network_name, &portal.address, dev.now()) {
+    if let Err(e) = app::show_settings(dev, state, &portal.network_name, &portal.address, crate::ota::version(), dev.now()) {
         log::warn!("settings screen: {e:#}");
     }
     crate::sleep::set_settings_mode(true);

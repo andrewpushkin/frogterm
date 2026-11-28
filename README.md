@@ -270,6 +270,11 @@ the feature starts.
 
 ### Firmware update
 
+For 24 hours after a new firmware first runs (an automatic update, an
+upload, or a flash), the screen says so under the photo counter:
+"Updated 28.11.2026 19:50 · version 112. This message will be hidden after
+24h". The settings screen shows the running version too.
+
 In settings mode the page also has a **Firmware** box: it shows the running
 version; choose `firmware.bin` of a [release](https://github.com/andrewpushkin/frogterm/releases)
 (download it before joining `frogterm-setup`, which has no internet) and

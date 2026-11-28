@@ -377,6 +377,22 @@ pub fn draw_photo_date(fb: &mut FrameBuffer, area: &Rectangle, taken: Date) {
     Pen { halo: true }.text(&mut t, &SMALL_FONT, &taken.photo_label(), at, HorizontalAlignment::Right, Ink::Black);
 }
 
+/// Where the line after a firmware update goes: under the photo counter
+/// (the top centre is a portrait photo's date).
+pub fn update_notice_rect() -> Rectangle {
+    let c = photo_counter_rect();
+    Rectangle::new(Point::new(c.top_left.x, c.top_left.y + c.size.height as i32), Size::new(WIDTH - 2 * c.top_left.x as u32, c.size.height))
+}
+
+/// The update line ("Updated 28.11.2026 19:50 · version 112. …"): a small
+/// label like the counter.
+pub fn draw_update_notice(fb: &mut FrameBuffer, text: &str) {
+    let r = update_notice_rect();
+    let mut t = fb.clipped(&r);
+    let at = Point::new(r.top_left.x + 2, r.top_left.y + 2);
+    Pen { halo: true }.text(&mut t, &SMALL_FONT, text, at, HorizontalAlignment::Left, Ink::Black);
+}
+
 /// Where the photo counter goes: the screen's top-left corner.
 pub fn photo_counter_rect() -> Rectangle {
     const W: u32 = 70; // "20/20" plus the outline, with room to spare
@@ -391,6 +407,11 @@ pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8) {
     let mut t = fb.clipped(&r);
     let at = Point::new(r.top_left.x + 2, r.top_left.y + 2);
     Pen { halo: true }.text(&mut t, &SMALL_FONT, &format!("{n}/{total}"), at, HorizontalAlignment::Left, Ink::Black);
+}
+
+/// Width of `s` in the small labels' font (the counter, the update line).
+pub fn small_text_width(s: &str) -> i32 {
+    text_width(&SMALL_FONT, s)
 }
 
 fn text_width(font: &FontRenderer, s: &str) -> i32 {

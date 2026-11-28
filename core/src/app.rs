@@ -65,6 +65,10 @@ pub struct State {
     /// false: stored by an older firmware, lightened under the boxes — a new
     /// batch replaces them at the next update.
     pub plain_stock: bool,
+    /// The firmware version that ran last ("" before the first).
+    pub firmware: String,
+    /// When a new firmware first ran (the screen says so for 24 h).
+    pub updated_at: Option<i64>,
 }
 
 /// Settings the wake logic needs.
@@ -84,6 +88,40 @@ pub struct Config<'a> {
     pub panel_rest: bool,
     /// The calendar and weather boxes over the photo (off: the photo only).
     pub show_boxes: bool,
+    /// The running firmware's version ("" for none: the emulator).
+    pub firmware: &'a str,
+}
+
+/// How long the screen says that the firmware was updated.
+pub const UPDATE_NOTICE_SECS: i64 = 24 * 3600;
+
+/// A firmware version that did not run before: noted with the time (once
+/// the time is known). True if it is new.
+pub fn note_firmware(state: &mut State, firmware: &str, now: Option<i64>) -> bool {
+    match now {
+        Some(now) if !firmware.is_empty() && state.firmware != firmware => {
+            state.firmware = firmware.to_string();
+            state.updated_at = Some(now);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The line on the screen for 24 h after an update (local time), e.g.
+/// "Updated 28.11.2026 19:50 · version 112. This message will be hidden after 24h".
+pub fn update_notice(state: &State, now: i64) -> Option<String> {
+    let at = state.updated_at.filter(|&t| (0..UPDATE_NOTICE_SECS).contains(&(now - t)))?;
+    let (d, secs) = tz::to_local(at);
+    Some(format!(
+        "Updated {:02}.{:02}.{} {:02}:{:02} · version {}. This message will be hidden after 24h",
+        d.day,
+        d.month,
+        d.year,
+        secs / 3600,
+        secs % 3600 / 60,
+        state.firmware
+    ))
 }
 
 /// What a 10-s hold does (from sleep).
@@ -200,6 +238,10 @@ enum Outcome {
 /// long to deep-sleep (buttons stay armed). The LED is on until the device is
 /// ready for a press again, which the final beep announces.
 pub fn run(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r: Readings) -> u64 {
+    if note_firmware(state, cfg.firmware, r.now.or_else(|| dev.clock())) {
+        log::info!("firmware {} runs for the first time", cfg.firmware);
+        dev.save_state(state);
+    }
     if let Some(e) = early_wake(wake, r.now, state) {
         log::info!("woke {} s early", sleep_early(wake, r.now, state).unwrap_or(e.secs));
         if let Some(tones) = e.beep {
@@ -283,9 +325,16 @@ pub fn start_settings(dev: &mut impl Device) {
 
 /// The settings screen on the panel at once (even while the panel rests:
 /// rare and asked for), showing where the page is.
-pub fn show_settings(dev: &mut impl Device, state: &mut State, network: &str, address: &str, now: Option<i64>) -> Result<()> {
+pub fn show_settings(
+    dev: &mut impl Device,
+    state: &mut State,
+    network: &str,
+    address: &str,
+    firmware: &str,
+    now: Option<i64>,
+) -> Result<()> {
     let mut fb = FrameBuffer::new(crate::framebuf::Ink::White);
-    draw_settings_screen(&mut fb, network, address);
+    draw_settings_screen(&mut fb, network, address, firmware);
     dev.show(fb)?;
     if let Some(now) = now {
         state.last_refresh = Some(now);
@@ -363,7 +412,16 @@ pub fn redraw(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Reading
         (Some(now), Some(photo)) => {
             let info =
                 dev.load_info().unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
-            let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), state.sync_failed);
+            let fb = compose(
+                cfg,
+                photo,
+                &info,
+                now,
+                r,
+                (state.current + 1, state.stock_count),
+                state.sync_failed,
+                update_notice(state, now).as_deref(),
+            );
             match dev.show(fb) {
                 Ok(()) => {
                     state.last_refresh = Some(now);
@@ -523,7 +581,7 @@ fn browse(
     let photo = dev.load_screen(slot).ok_or_else(|| anyhow!("stored photo {slot} unreadable"))?;
     log::info!("{dir:?}: stored photo {} of {}", slot + 1, state.stock_count);
     let info = stored_info.unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
-    let fb = compose(cfg, photo, &info, now, r, (slot + 1, state.stock_count), state.sync_failed);
+    let fb = compose(cfg, photo, &info, now, r, (slot + 1, state.stock_count), state.sync_failed, update_notice(state, now).as_deref());
     dev.show(fb)?;
     state.current = slot;
     state.seen = stock::mark(state.seen, slot);
@@ -538,7 +596,7 @@ fn show_failed_sync(dev: &mut impl Device, state: &mut State, cfg: &Config, now:
     let Some(now) = now else { return };
     let Some(photo) = dev.load_screen(state.current) else { return };
     let info = dev.load_info().unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
-    let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), true);
+    let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), true, update_notice(state, now).as_deref());
     match dev.show(fb) {
         Ok(()) => state.last_refresh = Some(now),
         Err(e) => log::warn!("could not show the failed sync: {e:#}"),
@@ -611,7 +669,7 @@ fn update(
     let (slot, photo) = photo.ok_or_else(|| anyhow!("no photo to show"))?;
     log::info!("showing stored photo {} of {}", slot + 1, state.stock_count);
 
-    let fb = compose(cfg, photo, &info, now, r, (slot + 1, state.stock_count), state.sync_failed);
+    let fb = compose(cfg, photo, &info, now, r, (slot + 1, state.stock_count), state.sync_failed, update_notice(state, now).as_deref());
     dev.show(fb)?;
     state.current = slot;
     state.seen = stock::mark(state.seen, slot);
@@ -672,6 +730,7 @@ pub fn place_photo(fb: &mut FrameBuffer, area: &Rectangle, rgb: Vec<u8>, taken: 
 /// Draws the events and weather boxes and the photo counter (`n` of `total`
 /// stored photos) over a stored photo screen; `sync_failed` adds the
 /// crossed-out Wi-Fi icon.
+#[allow(clippy::too_many_arguments)]
 pub fn compose(
     cfg: &Config,
     mut fb: FrameBuffer,
@@ -680,8 +739,12 @@ pub fn compose(
     r: Readings,
     (n, total): (u8, u8),
     sync_failed: bool,
+    update: Option<&str>,
 ) -> FrameBuffer {
     draw_photo_counter(&mut fb, n, total);
+    if let Some(text) = update {
+        crate::layout::draw_update_notice(&mut fb, text);
+    }
     if !cfg.show_boxes {
         return fb;
     }
@@ -843,6 +906,7 @@ mod tests {
             place: "Home",
             panel_rest: true,
             show_boxes: true,
+            firmware: "",
         }
     }
 
@@ -1210,6 +1274,58 @@ mod tests {
         assert!(!hold_sounds(Press::Previous, true, true), "left does nothing there");
     }
 
+    /// 28.11.2026 19:50 in Israel (17:50 UTC).
+    const UPDATED: i64 = 1_795_888_200;
+
+    #[test]
+    fn a_new_firmware_is_noted_with_its_time() {
+        let mut st = State::default();
+        assert!(!note_firmware(&mut st, "112", None), "time unknown: at a later wake");
+        assert!(note_firmware(&mut st, "112", Some(UPDATED)));
+        assert_eq!((st.firmware.as_str(), st.updated_at), ("112", Some(UPDATED)));
+        assert!(!note_firmware(&mut st, "112", Some(UPDATED + 60)), "the same one: nothing new");
+        assert_eq!(st.updated_at, Some(UPDATED));
+        assert!(!note_firmware(&mut st, "", Some(UPDATED + 60)), "no version (the emulator)");
+        assert!(note_firmware(&mut st, "113", Some(UPDATED + 99)));
+        assert_eq!(st.updated_at, Some(UPDATED + 99));
+    }
+
+    #[test]
+    fn the_update_shows_on_the_screen_for_24_hours() {
+        let st = State { firmware: "112".into(), updated_at: Some(UPDATED), ..State::default() };
+        assert_eq!(
+            update_notice(&st, UPDATED + 60).as_deref(),
+            Some("Updated 28.11.2026 19:50 · version 112. This message will be hidden after 24h")
+        );
+        assert!(update_notice(&st, UPDATED + 24 * 3600 - 1).is_some());
+        assert_eq!(update_notice(&st, UPDATED + 24 * 3600), None, "hidden after 24 h");
+        assert_eq!(update_notice(&State::default(), UPDATED), None);
+    }
+
+    #[test]
+    fn the_update_line_is_drawn_with_or_without_the_boxes() {
+        let info = fresh_info(UPDATED, None, Some((vec![], vec![])), None);
+        let draw = |notice: Option<&str>, boxes: bool| {
+            compose(
+                &Config { show_boxes: boxes, ..cfg() },
+                FrameBuffer::new(Ink::Green),
+                &info,
+                UPDATED,
+                at(UPDATED),
+                (1, 3),
+                false,
+                notice,
+            )
+        };
+        for boxes in [true, false] {
+            let line = "Updated 28.11.2026 19:50 · version 112. This message will be hidden after 24h";
+            assert_ne!(draw(Some(line), boxes).as_bytes(), draw(None, boxes).as_bytes(), "boxes {boxes}");
+            let r = crate::layout::update_notice_rect();
+            assert!(crate::layout::small_text_width(line) < r.size.width as i32, "the whole line fits");
+            assert!(r.top_left.x + (r.size.width as i32) <= crate::framebuf::WIDTH as i32, "on the screen");
+        }
+    }
+
     #[test]
     fn a_left_hold_turns_the_boxes_on_or_off() {
         assert_eq!(hold_action(Press::Previous), HoldAction::ToggleBoxes);
@@ -1223,8 +1339,8 @@ mod tests {
         let info = fresh_info(T0, Some(forecast()), Some((vec![], vec![])), None);
         // solid boxes: their inside is white (a see-through one shows the photo)
         let solid = Config { opacity: 100, ..cfg() };
-        let with = compose(&solid, photo.clone(), &info, T0, at(T0), (1, 3), false);
-        let without = compose(&Config { show_boxes: false, ..solid }, photo.clone(), &info, T0, at(T0), (1, 3), false);
+        let with = compose(&solid, photo.clone(), &info, T0, at(T0), (1, 3), false, None);
+        let without = compose(&Config { show_boxes: false, ..solid }, photo.clone(), &info, T0, at(T0), (1, 3), false, None);
         let inside = |fb: &FrameBuffer, r: Rectangle| {
             let p = r.center();
             fb.get(p.x as u32, p.y as u32)
@@ -1250,7 +1366,7 @@ mod tests {
         dev.beeps.clear();
         dev.leds.clear();
         start_settings(&mut dev);
-        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, Some(T0 + 20)).unwrap();
+        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, "112", Some(T0 + 20)).unwrap();
         assert_eq!(dev.beeps, Vec::<&str>::new());
         assert_eq!(dev.leds, vec![Led::On]);
         assert_eq!(dev.shown.len(), 2, "drawn although the panel rests");
@@ -1273,7 +1389,7 @@ mod tests {
     fn leaving_settings_syncs_once_the_panel_rest_is_over() {
         let (mut dev, mut st) = stocked(3);
         st.seen = stock::mark(0, 0);
-        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, Some(T0)).unwrap();
+        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, "112", Some(T0)).unwrap();
         dev.next_batch = 10;
         let secs = leave_settings(&mut dev, &mut st, &cfg(), at(T0 + 60));
         assert_eq!(secs, 120, "waits for the panel's rest");
@@ -1299,7 +1415,7 @@ mod tests {
     #[test]
     fn ending_settings_sleeps_until_the_rest_is_over() {
         let (mut dev, mut st) = stocked(3);
-        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, Some(T0)).unwrap();
+        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, "112", Some(T0)).unwrap();
         assert_eq!(end_settings(&mut dev, &mut st, &cfg(), Some(T0 + 60)), 120);
         assert!(st.pending_sync);
         assert_eq!(st.target, T0 + 180);
@@ -1314,7 +1430,7 @@ mod tests {
     fn leaving_settings_after_the_rest_syncs_at_once() {
         let (mut dev, mut st) = stocked(3);
         st.seen = stock::mark(0, 0);
-        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, Some(T0)).unwrap();
+        show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, "112", Some(T0)).unwrap();
         leave_settings(&mut dev, &mut st, &cfg(), at(T0 + 600));
         assert_eq!(dev.online_calls, vec![3]);
         assert!(!st.pending_sync);

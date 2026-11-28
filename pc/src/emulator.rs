@@ -342,6 +342,7 @@ impl Emulated {
             place: &label,
             panel_rest: self.panel_rest,
             show_boxes: cfg.show_boxes,
+            firmware: "",
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c };
         f(self, &rules, readings)
@@ -381,7 +382,7 @@ impl Emulated {
             },
         };
         log::info!("settings page at {address} (Wi-Fi {network})");
-        if let Err(e) = app::show_settings(self, state, &network, &address, self.clock()) {
+        if let Err(e) = app::show_settings(self, state, &network, &address, "emulator", self.clock()) {
             log::warn!("settings screen: {e:#}");
         }
         Ok(())
@@ -739,7 +740,7 @@ const STATE_HEADER: &str = "frogterm-state v1";
 /// The device's NVS state as text (out/state.txt).
 fn state_to_text(s: &State) -> String {
     format!(
-        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nplain_stock {}\n",
+        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nplain_stock {}\nfirmware {}\nupdated {}\n",
         s.target,
         s.attempt,
         s.stock_count,
@@ -749,7 +750,9 @@ fn state_to_text(s: &State) -> String {
         u8::from(s.sync_failed),
         s.ready_beep.map_or("-", |ok| if ok { "ok" } else { "error" }),
         u8::from(s.pending_sync),
-        u8::from(s.plain_stock)
+        u8::from(s.plain_stock),
+        if s.firmware.is_empty() { "-" } else { &s.firmware },
+        s.updated_at.map_or("-".into(), |t| t.to_string())
     )
 }
 
@@ -772,6 +775,8 @@ fn state_from_text(text: &str) -> Option<State> {
             "ready_beep" => s.ready_beep = if v == "-" { None } else { Some(v == "ok") },
             "pending_sync" => s.pending_sync = v == "1",
             "plain_stock" => s.plain_stock = v == "1",
+            "firmware" => s.firmware = if v == "-" { String::new() } else { v.to_string() },
+            "updated" => s.updated_at = if v == "-" { None } else { Some(v.parse().ok()?) },
             _ => {}
         }
     }
@@ -824,6 +829,8 @@ mod tests {
             ready_beep: Some(false),
             pending_sync: true,
             plain_stock: true,
+            firmware: "112".into(),
+            updated_at: Some(1_795_888_200),
         };
         assert_eq!(state_from_text(&state_to_text(&s)), Some(s));
         assert_eq!(state_from_text(&state_to_text(&State::default())), Some(State::default()));

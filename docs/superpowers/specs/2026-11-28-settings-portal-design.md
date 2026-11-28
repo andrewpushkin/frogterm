@@ -158,6 +158,17 @@ first, the firmware follows.
   copies `config.toml` into the device over the serial port (checked by the
   device, refused whole if it cannot run on it).
 
+## After an update (added later, owner)
+
+- For 24 h after a new firmware version first runs, the screen shows
+  "Updated 28.11.2026 19:50 · version 112. This message will be hidden after
+  24h" (local time); the settings screen shows the running version.
+- My calls: any new version counts (automatic update, upload, USB flash),
+  noted at the first wake that knows the time (`State.firmware`,
+  `State.updated_at`); the line goes under the photo counter (the top centre
+  is a portrait photo's date), with or without the boxes; the emulator has no
+  version and shows none.
+
 ## Hold sounds (added later, owner)
 
 - A button beeps when it goes down (the press chirp, no longer on release);
