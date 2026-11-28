@@ -70,8 +70,9 @@ flash: firmware
 	@$(FIND_PORT); echo "flashing via $$port"; bl=$(BOOTLOADER); \
 	$(DOCKER_DEV) espflash flash $(IMAGE_ARGS) --bootloader "$$bl" --erase-parts otadata --port $$port $(ELF)
 
-# $(CONFIG) into the device's settings, over the serial port (no flashing):
-# the device checks it and keeps its own settings if it cannot run on it
+# $(CONFIG) into the device's settings, over the serial port (no flashing, no
+# reset): sent at the device's next wake (its timer, or press a button); the
+# device checks it and keeps its own settings if it cannot run on it
 settings:
 	@[ -f "$(CONFIG)" ] || { echo "$(CONFIG) not found: cp config.example.toml config.toml and edit it"; exit 2; }
 	@$(FIND_PORT); $(DOCKER_DEV) python3 tools/console.py --port $$port settings "$(CONFIG)" $(if $(SECS),--secs $(SECS))
@@ -117,7 +118,7 @@ clean:
 help:
 	@echo "make            build the firmware -> build/frogterm.bin (in Docker)"
 	@echo "make flash      flash the reTerminal [USBIPD_BUSID=<id>] [PORT=/dev/ttyACM0] [FEATURES=bars]"
-	@echo "make settings   copy $(CONFIG) into the device's settings (serial port, no flashing)"
+	@echo "make settings   copy $(CONFIG) into the device's settings at its next wake (serial port; no flash, no reset)"
 	@echo "                hold green 10 s on the device: settings page on its Wi-Fi frogterm-setup"
 	@echo "make monitor    serial log of the reTerminal"
 	@echo "make press      BUTTON=green|next|previous|'hold green'|'hold next': reset + that button, then the log"

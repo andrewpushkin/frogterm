@@ -199,7 +199,7 @@ Then in WSL:
 ```sh
 make                              # firmware -> build/frogterm.bin
 make flash USBIPD_BUSID=2-3       # attaches the USB port to WSL and flashes (settings stay)
-make settings                     # config.toml into the device's settings (no flashing)
+make settings                     # config.toml into the device's settings at its next wake (press a button)
 make monitor                      # serial log (Ctrl+C to quit)
 make flash FEATURES=bars          # test build: six colour bars only
 ```
@@ -230,9 +230,10 @@ push one more commit to `main`, wait for its release (`curl https://andrewpushki
 `make press BUTTON=green`: the log shows "release 99 is out … installing",
 the restart and "frogterm 99 woke by PowerOn".
 
-`make settings` resets the device and sends `config.toml` in the first
-seconds after the start (like `make press`); the log then shows "serial:
-settings stored" (or why they were refused) and the wake that uses them. A
+`make settings` does not reset the device: it waits for its next wake
+(its timer, or press any button on it), sends `config.toml` at once, and
+the device stores it during that wake ("serial: settings stored", or why
+it was refused); the settings count from the wake after it. A
 device without settings (a new one, or its settings broken) starts in
 settings mode on its own Wi-Fi.
 

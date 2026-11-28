@@ -4,17 +4,20 @@
 //! the settings file (`make settings`, see `settings_upload`).
 //!
 //! While the device is awake a typed button acts as the real one (its level
-//! is held down for a moment, or 10.5 s for a hold). The chip hears nothing
-//! in deep sleep, so the host resets it (a power-on) and types within
-//! `BOOT_WINDOW` of the start: a button there is the one that woke the
-//! device, a settings file is checked and stored before the wake reads its
-//! settings (`tools/console.py`).
+//! is held down for a moment, or 10.5 s for a hold); a settings file is
+//! checked and stored (it counts from the next wake), and the device does
+//! not go to sleep while one is coming. The chip hears nothing in deep
+//! sleep: every wake says "serial: ready" at once, and the host waits for it
+//! (`tools/console.py`). For tests the host may also reset the chip (a
+//! power-on) and type a button within `BOOT_WINDOW`: it is then the one that
+//! woke the device.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
 use frogterm_core::buttons::{self, parse_command, Command, Gesture};
 use frogterm_core::settings_upload::{Event, Upload};
@@ -36,25 +39,16 @@ const MAX_LINE: usize = 160;
 static DOWN_UNTIL: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 /// Commands go to `boot` instead of the buttons.
 static IN_BOOT_WINDOW: AtomicBool = AtomicBool::new(false);
+/// A settings file is coming: no deep sleep yet.
+static UPLOADING: AtomicBool = AtomicBool::new(false);
+/// Where a settings file is stored, once the wake has opened NVS; a file
+/// that came before waits here.
+static NVS: Mutex<Option<EspDefaultNvsPartition>> = Mutex::new(None);
+static WAITING: Mutex<Option<String>> = Mutex::new(None);
 static BOOT: Mutex<Option<Sender<BootEvent>>> = Mutex::new(None);
 
-/// What came within the boot window.
-pub enum BootEvent {
-    Gesture(Gesture),
-    UploadStarted,
-    Settings(String),
-    /// A settings file that cannot be used (the reason is logged).
-    Refused,
-}
-
-/// What was typed right after a power-on.
-#[derive(Default)]
-pub struct Boot {
-    /// The button that counts as the one that woke the device.
-    pub gesture: Option<Gesture>,
-    /// A settings file to check and store (`make settings`).
-    pub settings: Option<String>,
-}
+/// A button typed within the boot window.
+pub struct BootEvent(Gesture);
 
 fn now_ms() -> u32 {
     crate::sleep::ms() as u32
@@ -87,36 +81,51 @@ pub fn start(boot_window: bool) -> Option<Receiver<BootEvent>> {
         IN_BOOT_WINDOW.store(true, Ordering::Relaxed);
         rx
     });
-    let spawned = std::thread::Builder::new().name("serial".into()).stack_size(6144).spawn(read_lines);
-    if let Err(e) = spawned {
+    // internal RAM for its stack: it may store settings (flash)
+    if let Err(e) = crate::spawn_with_internal_stack("serial", 8 * 1024, read_lines) {
         log::warn!("serial console: {e}");
         return None;
     }
+    log::info!("serial: ready");
     rx
 }
 
-/// What is typed within `BOOT_WINDOW` (longer while a settings file
-/// arrives); afterwards typed buttons act on the buttons.
-pub fn boot(rx: Option<Receiver<BootEvent>>) -> Boot {
-    let mut boot = Boot::default();
-    let Some(rx) = rx else { return boot };
-    log::info!("serial: type a button within {} s (green, next, previous, hold green, hold next)", BOOT_WINDOW.as_secs());
-    let mut until = Instant::now() + BOOT_WINDOW;
-    loop {
-        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(BootEvent::UploadStarted) => {
-                until = Instant::now() + UPLOAD_TIME;
-                continue;
-            }
-            Ok(BootEvent::Gesture(g)) => boot.gesture = Some(g),
-            Ok(BootEvent::Settings(text)) => boot.settings = Some(text),
-            Ok(BootEvent::Refused) | Err(_) => {}
-        }
-        break;
+/// NVS is open: a settings file can be stored (one that came already is
+/// stored now, before the wake reads the settings).
+pub fn set_nvs(part: &EspDefaultNvsPartition) {
+    *NVS.lock().unwrap_or_else(|e| e.into_inner()) = Some(part.clone());
+    if let Some(text) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        crate::settings::store_typed(part, &text);
     }
+}
+
+/// Before deep sleep: a settings file that is coming may finish (at most 20 s).
+pub fn let_upload_finish() {
+    let until = Instant::now() + UPLOAD_TIME;
+    if UPLOADING.load(Ordering::Relaxed) {
+        log::info!("serial: waiting for the settings file before sleeping");
+    }
+    while UPLOADING.load(Ordering::Relaxed) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn store(text: String) {
+    match NVS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(part) => crate::settings::store_typed(part, &text),
+        None => *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some(text),
+    }
+}
+
+/// The button typed within `BOOT_WINDOW`, if any; afterwards typed buttons
+/// act on the buttons.
+pub fn boot(rx: Option<Receiver<BootEvent>>) -> Option<Gesture> {
+    let rx = rx?;
+    log::info!("serial: type a button within {} s (green, next, previous, hold green, hold next)", BOOT_WINDOW.as_secs());
+    let got = rx.recv_timeout(BOOT_WINDOW).ok().map(|BootEvent(g)| g);
     IN_BOOT_WINDOW.store(false, Ordering::Relaxed);
     BOOT.lock().unwrap_or_else(|e| e.into_inner()).take();
-    boot
+    got
 }
 
 fn to_boot(event: BootEvent) {
@@ -151,20 +160,22 @@ fn act(line: &str, upload: &mut Upload) {
     let in_window = IN_BOOT_WINDOW.load(Ordering::Relaxed);
     if let Some(event) = upload.line(line) {
         match event {
-            _ if !in_window => log::warn!("serial: settings are taken only right after a reset (make settings)"),
-            Event::Started => to_boot(BootEvent::UploadStarted),
+            Event::Started => UPLOADING.store(true, Ordering::Relaxed),
             Event::Data => {}
-            Event::Done(Ok(text)) => to_boot(BootEvent::Settings(text)),
+            Event::Done(Ok(text)) => {
+                store(text);
+                UPLOADING.store(false, Ordering::Relaxed);
+            }
             Event::Done(Err(why)) => {
                 log::warn!("serial: settings refused: {why}; the stored ones stay");
-                to_boot(BootEvent::Refused);
+                UPLOADING.store(false, Ordering::Relaxed);
             }
         }
         return;
     }
     match parse_command(line) {
         Some(Command::Version) => log::info!("serial: frogterm {}", crate::ota::version()),
-        Some(Command::Gesture(g)) if in_window => to_boot(BootEvent::Gesture(g)),
+        Some(Command::Gesture(g)) if in_window => to_boot(BootEvent(g)),
         Some(Command::Gesture(g)) => {
             let (Gesture::Press(p) | Gesture::Hold(p)) = g;
             let ms = if matches!(g, Gesture::Hold(_)) { HOLD_MS } else { PRESS_MS };

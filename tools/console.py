@@ -8,8 +8,9 @@ the log (runs in the Docker image, which has pyserial; see `make press`).
   console.py --port P send BUTTON [--secs N]  press BUTTON now (device awake);
                                              --when TEXT: once a log line has TEXT;
                                              BUTTON "a;b": a, then b a second later
-  console.py --port P settings FILE          reset the chip and send FILE as its
-                                             settings, then the log until it sleeps
+  console.py --port P settings FILE          wait for the device to wake (its timer,
+                                             or a button), send FILE as its settings
+                                             (no reset), the log until it sleeps
   console.py --port P log [--secs N]           the log, no reset
 
 BUTTON: green, next, previous (right, left), "hold green", "hold next".
@@ -97,9 +98,10 @@ def main():
         follow(s, a.secs or 300, start, until="deep sleep for")
     elif a.what == "settings":
         text = open(a.button, encoding="utf-8").read()
-        reset(s)
-        if not follow(s, 15, start, until="serial: type a button"):
-            sys.exit("the device did not offer the serial window after the reset")
+        # no reset: the chip hears nothing in deep sleep, so wait for a wake
+        show("waiting for the device to wake (its next timer wake, or press a button on it)", start)
+        if not follow(s, a.secs or 24 * 3600, start, until="serial: ready"):
+            sys.exit("the device did not wake")
         lines = settings_lines(text.encode())
         for line in lines:
             s.write((line + "\n").encode())

@@ -1,7 +1,7 @@
 //! The settings: the text of a `config.toml` in NVS (namespace `frogterm`,
 //! blob `config`), written by the settings page and read at every wake.
-//! `make settings` sends a file over the serial port (`serial::boot`);
-//! flashing never touches them.
+//! `make settings` sends a file over the serial port (`serial`); flashing
+//! never touches them.
 
 use anyhow::{Context, Result};
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
@@ -31,15 +31,16 @@ pub fn load(nvs: &EspNvs<NvsDefault>) -> Option<Config> {
     Config::usable(&text, true).map_err(|e| log::warn!("the stored settings cannot be used: {e:#}")).ok()
 }
 
-/// A settings file typed on the serial port (`make settings`): stored if
-/// the device can run on it, else the stored settings stay.
+/// A settings file sent over the serial port (`make settings`): stored if
+/// the device can run on it (it counts from the next wake that reads the
+/// settings), else the stored settings stay.
 pub fn store_typed(part: &EspDefaultNvsPartition, text: &str) {
     if let Err(e) = Config::usable(text, true) {
         log::warn!("serial: settings refused: {e:#}; the stored ones stay");
         return;
     }
     match EspNvs::new(part.clone(), "frogterm", true).context("open NVS").and_then(|nvs| save_text(&nvs, text)) {
-        Ok(()) => log::info!("serial: settings stored ({} bytes)", text.len()),
+        Ok(()) => log::info!("serial: settings stored ({} bytes); they count from the next wake", text.len()),
         Err(e) => log::warn!("serial: settings not stored: {e:#}"),
     }
 }

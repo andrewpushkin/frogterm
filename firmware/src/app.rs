@@ -236,7 +236,7 @@ fn run_inner() -> Result<std::convert::Infallible> {
     // a button acts on release; held 10 s, green or right opens settings mode
     let gesture = match wake {
         Wake::Button(p) => Some(crate::sleep::gesture_after_wake(p)),
-        Wake::PowerOn => typed.gesture,
+        Wake::PowerOn => typed,
         Wake::Timer => None,
     };
     if let (Wake::PowerOn, Some(Gesture::Press(p) | Gesture::Hold(p))) = (wake, gesture) {
@@ -247,9 +247,7 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let p = Peripherals::take()?;
     let sysloop = EspSystemEventLoop::take()?;
     let nvs_part = EspDefaultNvsPartition::take()?;
-    if let Some(text) = &typed.settings {
-        crate::settings::store_typed(&nvs_part, text);
-    }
+    crate::serial::set_nvs(&nvs_part);
     let (mut nvs, mut state, cfg) = Nvs::open(nvs_part.clone())?;
     if let Some(c) = &cfg {
         tz::set_zone(c.zone());
@@ -327,6 +325,7 @@ fn run_inner() -> Result<std::convert::Infallible> {
 /// The end of a wake that went as planned: this firmware works (a new one
 /// is kept, see `ota::confirm`), then deep sleep; the buttons stay active.
 fn planned_sleep(secs: u64) -> ! {
+    crate::serial::let_upload_finish();
     crate::ota::confirm();
     deep_sleep(secs, schedule::arm_button(button_held()))
 }
