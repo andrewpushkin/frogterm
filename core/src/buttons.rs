@@ -54,11 +54,9 @@ impl NewPresses {
     }
 }
 
-/// Green or right held this long: settings mode, at once (still held).
+/// A button held this long: its hold, at once (still held) — green or
+/// right: settings mode; left: the boxes on or off.
 pub const HOLD_MS: u64 = 10_000;
-/// Left still down after this long (stuck, or something lying on it) counts
-/// as let go.
-pub const STUCK_MS: u64 = 60_000;
 
 /// What a button did. Every button acts on release; the one thing that
 /// happens while a button is down is a `Hold` (green or right, 10 s).
@@ -66,7 +64,7 @@ pub const STUCK_MS: u64 = 60_000;
 pub enum Gesture {
     /// Pressed and let go (before the hold time).
     Press(Press),
-    /// Held `HOLD_MS`: green or right only.
+    /// Held `HOLD_MS`.
     Hold(Press),
 }
 
@@ -100,11 +98,10 @@ impl Holds {
                 (true, None) => self.since[i] = Some(now_ms),
                 (true, Some(t)) if !self.done[i] => {
                     let held = now_ms.saturating_sub(t);
-                    let gesture = match p {
-                        Press::Update | Press::Next if held >= HOLD_MS => Gesture::Hold(p),
-                        Press::Previous if held >= STUCK_MS => Gesture::Press(p),
-                        _ => continue,
-                    };
+                    if held < HOLD_MS {
+                        continue;
+                    }
+                    let gesture = Gesture::Hold(p);
                     self.done[i] = true;
                     return Some(gesture);
                 }
@@ -148,7 +145,7 @@ pub fn parse_command(line: &str) -> Option<Command> {
         ["version"] => Some(Command::Version),
         ["wifi"] => Some(Command::Wifi),
         [b] => button(b).map(|p| Command::Gesture(Gesture::Press(p))),
-        ["hold", b] => button(b).filter(|p| *p != Press::Previous).map(|p| Command::Gesture(Gesture::Hold(p))),
+        ["hold", b] => button(b).map(|p| Command::Gesture(Gesture::Hold(p))),
         _ => None,
     }
 }
@@ -269,21 +266,12 @@ mod tests {
     }
 
     #[test]
-    fn left_held_long_is_a_press_on_release() {
+    fn left_held_10_s_is_a_hold_too() {
         let mut h = Holds::new(NONE, 0);
         h.poll(LEFT, 0);
-        assert_eq!(h.poll(LEFT, 20_000), None, "no hold for left");
-        assert_eq!(h.poll(NONE, 20_100), Some(Gesture::Press(Press::Previous)));
-    }
-
-    #[test]
-    fn left_stuck_60_s_counts_as_released() {
-        let mut h = Holds::new(NONE, 0);
-        h.poll(LEFT, 0);
-        assert_eq!(h.poll(LEFT, STUCK_MS - 1), None);
-        assert_eq!(h.poll(LEFT, STUCK_MS), Some(Gesture::Press(Press::Previous)));
-        assert_eq!(h.poll(NONE, STUCK_MS + 500), None, "the real release does nothing");
-        assert_eq!(STUCK_MS, 60_000);
+        assert_eq!(h.poll(LEFT, HOLD_MS - 1), None);
+        assert_eq!(h.poll(LEFT, HOLD_MS), Some(Gesture::Hold(Press::Previous)), "the boxes on/off");
+        assert_eq!(h.poll(NONE, HOLD_MS + 500), None, "the release after it does nothing");
     }
 
     #[test]
@@ -317,7 +305,7 @@ mod tests {
         assert_eq!(parse_command("previous"), Some(Command::Gesture(Gesture::Press(Press::Previous))));
         assert_eq!(parse_command("hold green"), Some(Command::Gesture(Gesture::Hold(Press::Update))));
         assert_eq!(parse_command("hold  right"), Some(Command::Gesture(Gesture::Hold(Press::Next))));
-        assert_eq!(parse_command("hold left"), None, "left has no hold");
+        assert_eq!(parse_command("hold left"), Some(Command::Gesture(Gesture::Hold(Press::Previous))));
         assert_eq!(parse_command("version"), Some(Command::Version));
         assert_eq!(parse_command("wifi"), Some(Command::Wifi));
         assert_eq!(parse_command(""), None);

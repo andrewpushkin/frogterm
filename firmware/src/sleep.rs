@@ -102,7 +102,7 @@ pub fn gesture_after_wake(p: Press) -> Gesture {
             _ => {}
         }
         // `Holds` ends every gesture by then; this only guards the loop
-        if now - start > buttons::STUCK_MS + 1000 {
+        if now - start > buttons::HOLD_MS + 1000 {
             return Gesture::Press(p);
         }
     }

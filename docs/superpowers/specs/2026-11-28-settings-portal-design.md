@@ -158,6 +158,16 @@ first, the firmware follows.
   copies `config.toml` into the device over the serial port (checked by the
   device, refused whole if it cannot run on it).
 
+## Showing the boxes (added later, owner)
+
+- Setting `show_boxes` (true / false, on by default): the calendar and
+  weather boxes over the photo. A checkbox on the page, and a 10-s hold of
+  the left button turns it the other way (the press chirp at the 10-s mark;
+  left's hold replaces "left held 10 s is a press" and the 60-s stuck rule).
+- My calls: off draws the photo only (the photo counter stays); photos are
+  then prepared without the lightened patches under the boxes, so a change
+  is followed by a full sync (as after settings mode, after the panel's rest).
+
 ## Firmware update from the page (added 2026-11-28, owner)
 
 - The settings page gets a **Firmware** box: the running version, a file

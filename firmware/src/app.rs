@@ -13,7 +13,7 @@ use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use frogterm_core::album::{self, Photo};
 use frogterm_core::app::{self, Device, Led, Online, Readings, State, Via, Wake};
 use frogterm_core::beep::Tone;
-use frogterm_core::buttons::Gesture;
+use frogterm_core::buttons::{Gesture, Press};
 use frogterm_core::calendar::{self, DayEvent, IcsScanner};
 use frogterm_core::config::Config;
 use frogterm_core::framebuf::{FrameBuffer, Ink};
@@ -267,6 +267,8 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let sysloop = EspSystemEventLoop::take()?;
     let nvs_part = EspDefaultNvsPartition::take()?;
     crate::serial::set_nvs(&nvs_part);
+    // left held 10 s: the boxes on or off, stored before this wake reads its settings
+    let toggled = matches!(gesture, Some(Gesture::Hold(Press::Previous))) && crate::settings::toggle_boxes(&nvs_part);
     let (mut nvs, mut state, cfg) = Nvs::open(nvs_part.clone())?;
     if let Some(c) = &cfg {
         tz::set_zone(c.zone());
@@ -289,7 +291,12 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let switched = nvs.take_settings_via();
     let next = match (gesture, &cfg) {
         _ if switched.is_some() => Next::Settings(switched.unwrap_or(Via::AccessPoint)),
-        (Some(Gesture::Hold(p)), _) => app::via_for(p).map_or(Next::Wake(wake), Next::Settings),
+        (Some(Gesture::Hold(p)), c) => match (app::hold_action(p), c) {
+            (app::HoldAction::Settings(via), _) => Next::Settings(via),
+            (app::HoldAction::ToggleBoxes, None) => Next::Settings(Via::AccessPoint),
+            (app::HoldAction::ToggleBoxes, Some(_)) if toggled => Next::BoxesToggled,
+            (app::HoldAction::ToggleBoxes, Some(_)) => Next::Wake(Wake::Button(p)),
+        },
         // nothing to run on: the settings page, on the device's own Wi-Fi
         (_, None) if wake != Wake::Timer => Next::Settings(Via::AccessPoint),
         (_, None) => {
@@ -317,7 +324,7 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let mut board = Board::new(p.pins.gpio21, p.pins.gpio16, p.pins.gpio14)?;
     let gestures = crate::sleep::spawn_gesture_listener();
     // watchdog: never stay awake (battery) if anything hangs
-    let limit = if next == Next::Wake(wake) { WATCHDOG } else { SETTINGS_MAX + Duration::from_secs(120) };
+    let limit = if matches!(next, Next::Settings(_)) { SETTINGS_MAX + Duration::from_secs(120) } else { WATCHDOG };
     std::thread::spawn(move || {
         std::thread::sleep(limit);
         log::error!("awake longer than {} s, giving up", limit.as_secs());
@@ -339,7 +346,12 @@ fn run_inner() -> Result<std::convert::Infallible> {
             let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0) };
             with_rules(cfg, |rules| app::run(&mut dev, &mut state, rules, wake, readings))
         }
-        (Next::Wake(_), None) => schedule::when_time_unknown(), // not reached: no settings open settings mode
+        // the photos are prepared for the new look: a full sync (after the panel's rest)
+        (Next::BoxesToggled, Some(cfg)) => {
+            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0) };
+            with_rules(cfg, |rules| app::leave_settings(&mut dev, &mut state, rules, readings))
+        }
+        (Next::Wake(_) | Next::BoxesToggled, None) => schedule::when_time_unknown(), // not reached: no settings open settings mode
     };
     planned_sleep(secs)
 }
@@ -357,6 +369,18 @@ fn planned_sleep(secs: u64) -> ! {
 enum Next {
     Wake(Wake),
     Settings(Via),
+    /// Left held 10 s: the boxes were turned on or off.
+    BoxesToggled,
+}
+
+/// The boxes' opacity; 100 (the photo not lightened under them) while they
+/// are not shown.
+fn box_opacity(cfg: &Config) -> u8 {
+    if cfg.show_boxes {
+        cfg.overlay_opacity
+    } else {
+        100
+    }
 }
 
 /// `f` with the wake logic's settings from `cfg`.
@@ -366,7 +390,8 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         update_times: &times,
         refresh_minutes: cfg.refresh_minutes,
         photo_batch: cfg.photo_batch,
-        opacity: cfg.overlay_opacity,
+        opacity: box_opacity(cfg),
+        show_boxes: cfg.show_boxes,
         place: cfg.label(),
         panel_rest: true,
     })
@@ -483,7 +508,7 @@ fn online(cfg: &Config, net: &mut Net, now: i64, batch: u8, stored_list: Option<
             let t = std::time::Instant::now();
             let mut list = photo_list(cfg, net, &mut store, now, stored_list)?;
             let screens: Vec<FrameBuffer> = (0..batch)
-                .filter_map(|_| random_screen(&mut list, &mut store, cfg.overlay_opacity, now).map_err(|e| log::warn!("{e:#}")).ok())
+                .filter_map(|_| random_screen(&mut list, &mut store, box_opacity(cfg), now).map_err(|e| log::warn!("{e:#}")).ok())
                 .collect();
             log::info!("downloaded {} photo screens in {:.1} s", screens.len(), t.elapsed().as_secs_f32());
             screens

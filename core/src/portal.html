@@ -76,6 +76,10 @@
 
   <fieldset>
     <legend>Look</legend>
+    <input type="hidden" name="show_boxes" value="off">
+    <label class="check"><input type="checkbox" name="show_boxes" value="on" {{show_boxes_checked}}> Show the calendar and weather
+      <small>Off: the photo only (a long press of the left button on the frame does the same)</small>
+    </label>
     <label>Box opacity, % <small>100 = solid white boxes, 0 = fully transparent</small>
       <input name="overlay_opacity" value="{{overlay_opacity}}" inputmode="numeric" placeholder="50">
     </label>

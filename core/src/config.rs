@@ -274,6 +274,14 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// `text` with `show_boxes` turned the other way (the long press of left),
+/// and whether the boxes are shown now. Settings that cannot be read are not
+/// touched.
+pub fn toggle_show_boxes(text: &str) -> Result<(String, bool)> {
+    let shown = !Config::parse(text)?.show_boxes;
+    Ok((set(text, "show_boxes", Some(&Value::Bool(shown)))?, shown))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Google Photos share link, e.g. `https://photos.app.goo.gl/XXXX`.
@@ -306,6 +314,9 @@ pub struct Config {
     /// Device only: every sync checks for a newer frogterm release and
     /// installs it (default on).
     pub auto_update: bool,
+    /// The calendar and weather boxes over the photo (default on; a long
+    /// press of left turns them on or off).
+    pub show_boxes: bool,
 }
 
 fn default_times() -> Vec<String> {
@@ -362,6 +373,7 @@ impl Config {
             refresh_minutes: num("refresh_minutes", get("refresh_minutes"))?.unwrap_or(480),
             timezone: text("timezone")?.unwrap_or_else(|| crate::tz::ISRAEL.to_string()),
             auto_update: boolean("auto_update")?.unwrap_or(true),
+            show_boxes: boolean("show_boxes")?.unwrap_or(true),
         };
         c.check()?;
         Ok(c)
@@ -450,6 +462,18 @@ mod tests {
         assert_eq!(format_value(&Value::Bool(false)), "false");
         assert_eq!(set(text, "a", Some(&Value::Bool(false))).unwrap(), "a = false\nb = false # off\n");
         assert!(parse_flat("a = yes\n").is_err(), "only true and false");
+    }
+
+    #[test]
+    fn the_boxes_are_shown_unless_turned_off_and_a_toggle_flips_them() {
+        let base = "# mine\nalbum_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
+        assert!(Config::parse(base).unwrap().show_boxes, "on by default");
+        let (off, shown) = toggle_show_boxes(base).unwrap();
+        assert!(!shown && !Config::parse(&off).unwrap().show_boxes);
+        assert!(off.starts_with("# mine\n"), "comments stay");
+        let (on, shown) = toggle_show_boxes(&off).unwrap();
+        assert!(shown && Config::parse(&on).unwrap().show_boxes);
+        assert!(toggle_show_boxes("city = 1\n").is_err(), "unusable settings are not touched");
     }
 
     #[test]

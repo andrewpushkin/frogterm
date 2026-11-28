@@ -35,7 +35,7 @@ enum Kind {
 }
 
 /// Every setting on the page, in its order.
-const FIELDS: [(&str, Kind); 14] = [
+const FIELDS: [(&str, Kind); 15] = [
     ("album_url", Kind::Text),
     ("timezone", Kind::Text),
     ("city", Kind::Text),
@@ -44,6 +44,7 @@ const FIELDS: [(&str, Kind); 14] = [
     ("longitude", Kind::Number),
     ("calendars", Kind::Calendars),
     ("overlay_opacity", Kind::Number),
+    ("show_boxes", Kind::Bool),
     ("wifi_ssid", Kind::Text),
     ("wifi_password", Kind::Secret),
     ("update_times", Kind::Lines),
@@ -201,7 +202,10 @@ fn page(text: &str, host: &Host, message: Message) -> Response {
         "message" => html_escape(msg),
         "message_class" => class.to_string(),
         "firmware_version" => html_escape(host.firmware),
-        "auto_update_checked" => if matches!(get("auto_update"), Some(Value::Bool(false))) { "" } else { "checked" }.to_string(),
+        // a checkbox, on unless set to false
+        name if name.ends_with("_checked") => {
+            if matches!(get(name.trim_end_matches("_checked")), Some(Value::Bool(false))) { "" } else { "checked" }.to_string()
+        }
         "wifi_password_hint" => if get("wifi_password").is_some() { "unchanged" } else { "not set" }.to_string(),
         key => html_escape(&field(key)),
     });
@@ -453,6 +457,17 @@ mod tests {
         assert!(r.body.contains("name=\"auto_update\" value=\"on\" >"), "shown off");
         let on_again = handle("POST", "/save", &form(&ticked), &text, &host(true)).1.unwrap();
         assert!(on_again.contains("auto_update = true"), "{on_again}");
+    }
+
+    #[test]
+    fn the_boxes_are_a_checkbox_on_by_default() {
+        let (r, _) = handle("GET", "/", b"", FILE, &host(true));
+        assert!(r.body.contains("name=\"show_boxes\" value=\"on\" checked"), "on when not set");
+        let off = [unchanged(), vec![("show_boxes", "off")]].concat();
+        let text = save(&off).1.unwrap();
+        assert!(text.contains("show_boxes = false"), "{text}");
+        let (r, _) = handle("GET", "/", b"", &text, &host(true));
+        assert!(r.body.contains("name=\"show_boxes\" value=\"on\" >"), "shown off");
     }
 
     #[test]

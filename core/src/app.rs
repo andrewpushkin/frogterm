@@ -78,6 +78,22 @@ pub struct Config<'a> {
     pub place: &'a str,
     /// E-paper care: wait between refreshes (the emulator can turn it off).
     pub panel_rest: bool,
+    /// The calendar and weather boxes over the photo (off: the photo only).
+    pub show_boxes: bool,
+}
+
+/// What a 10-s hold does (from sleep).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldAction {
+    /// Green or right: settings mode.
+    Settings(Via),
+    /// Left: the calendar and weather boxes on or off (a full sync follows,
+    /// the photos are prepared for it).
+    ToggleBoxes,
+}
+
+pub fn hold_action(p: Press) -> HoldAction {
+    via_for(p).map_or(HoldAction::ToggleBoxes, HoldAction::Settings)
 }
 
 /// Sensor readings taken at the start of the wake.
@@ -609,6 +625,9 @@ pub fn compose(
     sync_failed: bool,
 ) -> FrameBuffer {
     draw_photo_counter(&mut fb, n, total);
+    if !cfg.show_boxes {
+        return fb;
+    }
     let (today, secs) = tz::to_local(now);
     let now_hm = ((secs / 3600) as u8, (secs % 3600 / 60) as u8);
     let backdrop = if cfg.opacity >= 100 { Backdrop::Solid } else { Backdrop::Clear };
@@ -753,7 +772,15 @@ mod tests {
     const T0: i64 = 1_795_593_600;
 
     fn cfg() -> Config<'static> {
-        Config { update_times: &[(6, 0)], refresh_minutes: 480, photo_batch: 3, opacity: 50, place: "Home", panel_rest: true }
+        Config {
+            update_times: &[(6, 0)],
+            refresh_minutes: 480,
+            photo_batch: 3,
+            opacity: 50,
+            place: "Home",
+            panel_rest: true,
+            show_boxes: true,
+        }
     }
 
     fn at(now: i64) -> Readings {
@@ -1062,6 +1089,31 @@ mod tests {
         assert_eq!(dev.shown, vec![Some(10)]);
         assert_eq!(dev.no_wifi, vec![true]);
         assert_eq!(st.stock_count, 2);
+    }
+
+    #[test]
+    fn a_left_hold_turns_the_boxes_on_or_off() {
+        assert_eq!(hold_action(Press::Previous), HoldAction::ToggleBoxes);
+        assert_eq!(hold_action(Press::Update), HoldAction::Settings(Via::AccessPoint));
+        assert_eq!(hold_action(Press::Next), HoldAction::Settings(Via::HomeWifi));
+    }
+
+    #[test]
+    fn without_the_boxes_the_photo_shows_whole() {
+        let photo = FrameBuffer::new(Ink::Green);
+        let info = fresh_info(T0, Some(forecast()), Some((vec![], vec![])), None);
+        // solid boxes: their inside is white (a see-through one shows the photo)
+        let solid = Config { opacity: 100, ..cfg() };
+        let with = compose(&solid, photo.clone(), &info, T0, at(T0), (1, 3), false);
+        let without = compose(&Config { show_boxes: false, ..solid }, photo.clone(), &info, T0, at(T0), (1, 3), false);
+        let inside = |fb: &FrameBuffer, r: Rectangle| {
+            let p = r.center();
+            fb.get(p.x as u32, p.y as u32)
+        };
+        for r in [crate::layout::events_rect(), crate::layout::weather_rect()] {
+            assert_ne!(inside(&with, r), Ink::Green, "a box is drawn there");
+            assert_eq!(inside(&without, r), Ink::Green, "only the photo");
+        }
     }
 
     #[test]

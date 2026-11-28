@@ -50,6 +50,11 @@ calendars = [
 # (lightened by this percentage), 0 = fully transparent. Default 50.
 # overlay_opacity = 50
 
+# The calendar and weather boxes over the photo; false = the photo only.
+# A long press (10 s) of the left button on the frame turns them on or off.
+# Default true.
+# show_boxes = true
+
 # --- Device only (the PC emulator ignores these) -------------------------------
 
 wifi_ssid = "your-wifi-name"

@@ -45,6 +45,27 @@ pub fn store_typed(part: &EspDefaultNvsPartition, text: &str) {
     }
 }
 
+/// Left held 10 s: the calendar and weather boxes on or off in the stored
+/// settings (the chirp says it was seen). False if they could not be changed.
+pub fn toggle_boxes(part: &EspDefaultNvsPartition) -> bool {
+    let changed = EspNvs::new(part.clone(), "frogterm", true).context("open NVS").and_then(|nvs| {
+        let (text, shown) = frogterm_core::config::toggle_show_boxes(&load_text(&nvs).unwrap_or_default())?;
+        save_text(&nvs, &text)?;
+        Ok(shown)
+    });
+    match changed {
+        Ok(shown) => {
+            log::info!("the calendar and weather boxes {}", if shown { "on" } else { "off" });
+            crate::board::play(frogterm_core::beep::PRESS);
+            true
+        }
+        Err(e) => {
+            log::warn!("boxes on/off: {e:#}");
+            false
+        }
+    }
+}
+
 /// Host part of a URL, for logs (links contain secrets).
 pub fn host(url: &str) -> &str {
     url.split('/').nth(2).unwrap_or("?")

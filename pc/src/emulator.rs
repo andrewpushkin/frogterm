@@ -70,7 +70,8 @@ fn usage() -> ! {
          --battery P      pretend battery percentage\n\
          --no-rest        refresh at once, without the panel's rest between refreshes\n\
          --once [BUTTON]  no window: one wake (power-on, or BUTTON = green, next,\n\
-         \x20                previous; hold-green, hold-next = the settings screen),\n\
+         \x20                previous; hold-green, hold-next = the settings screen;\n\
+         \x20                hold-left = the calendar and weather boxes on/off),\n\
          \x20                save out/screen.png (the panel) and out/window.png\n\
          \x20                (the whole window) and exit\n\
          \n\
@@ -82,11 +83,12 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-/// `--once` button: a press, or `hold-green` / `hold-next` (10-s holds).
+/// `--once` button: a press, or `hold-green` / `hold-next` / `hold-left` (10-s holds).
 fn parse_once(s: &str) -> Option<Gesture> {
     match s {
         "hold-green" | "hold-update" => Some(Gesture::Hold(Press::Update)),
         "hold-next" | "hold-right" => Some(Gesture::Hold(Press::Next)),
+        "hold-previous" | "hold-left" => Some(Gesture::Hold(Press::Previous)),
         _ => parse_press(s).map(Gesture::Press),
     }
 }
@@ -157,6 +159,10 @@ pub fn main(args: &[String]) -> Result<()> {
                 println!("the device would now sleep {}", window::duration(secs));
                 ui.sleeping(Instant::now() + Duration::from_secs(secs));
             }
+            Next::ToggleBoxes => {
+                let secs = dev.toggle_boxes(&mut state);
+                println!("the device would now sleep {}", window::duration(secs));
+            }
             Next::Settings(via) => match dev.open_settings(&mut state, via) {
                 Ok(()) => {
                     ui.set_settings(true);
@@ -183,6 +189,7 @@ pub fn main(args: &[String]) -> Result<()> {
             device_ui.set_busy(true);
             let secs = match next {
                 Next::Wake(wake) => dev.wake(&mut state, wake),
+                Next::ToggleBoxes => dev.toggle_boxes(&mut state),
                 Next::Settings(via) => match dev.settings(&mut state, via, &rx) {
                     SettingsEnd::Sync => dev.leave_settings(&mut state),
                     SettingsEnd::Failed(secs) => secs,
@@ -206,6 +213,8 @@ pub fn main(args: &[String]) -> Result<()> {
 enum Next {
     Wake(Wake),
     Settings(Via),
+    /// Left held 10 s.
+    ToggleBoxes,
 }
 
 impl Next {
@@ -213,7 +222,10 @@ impl Next {
     fn after(g: Gesture) -> Next {
         match g {
             Gesture::Press(p) => Next::Wake(Wake::Button(p)),
-            Gesture::Hold(p) => app::via_for(p).map_or(Next::Wake(Wake::Button(p)), Next::Settings),
+            Gesture::Hold(p) => match app::hold_action(p) {
+                app::HoldAction::Settings(via) => Next::Settings(via),
+                app::HoldAction::ToggleBoxes => Next::ToggleBoxes,
+            },
         }
     }
 }
@@ -270,8 +282,36 @@ impl Emulated {
         self.cfg.clone().context("no usable settings (hold green 10 s for the settings page)")
     }
 
+    /// The boxes' opacity; 100 (no lightened photo under them) while they
+    /// are not shown.
     fn box_opacity(&self, cfg: &Config) -> u8 {
-        self.opacity.unwrap_or(cfg.overlay_opacity)
+        if cfg.show_boxes {
+            self.opacity.unwrap_or(cfg.overlay_opacity)
+        } else {
+            100
+        }
+    }
+
+    /// Left held 10 s: the boxes on or off in the settings file, then a full
+    /// sync (the photos are prepared for it). Returns the seconds to sleep.
+    fn toggle_boxes(&mut self, state: &mut State) -> u64 {
+        println!();
+        let text = fs::read_to_string(&self.config_path).unwrap_or_default();
+        let toggled = frogterm_core::config::toggle_show_boxes(&text)
+            .and_then(|(t, shown)| fs::write(&self.config_path, t).map(|()| shown).map_err(Into::into));
+        match toggled {
+            Ok(shown) => {
+                log::info!("the calendar and weather boxes {}", if shown { "on" } else { "off" });
+                self.beep(beep::PRESS);
+                self.reload();
+                self.leave_settings(state)
+            }
+            Err(e) => {
+                log::warn!("boxes on/off: {e:#}");
+                self.beep(beep::ERROR);
+                frogterm_core::schedule::when_time_unknown()
+            }
+        }
     }
 
     /// One wake with the shared logic; returns the seconds to sleep.
@@ -302,6 +342,7 @@ impl Emulated {
             opacity: self.box_opacity(&cfg),
             place: &label,
             panel_rest: self.panel_rest,
+            show_boxes: cfg.show_boxes,
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c };
         f(self, &rules, readings)
@@ -811,6 +852,8 @@ mod tests {
         assert_eq!(parse_once("hold-blue"), None);
         assert_eq!(Next::after(Gesture::Hold(Press::Update)), Next::Settings(Via::AccessPoint));
         assert_eq!(Next::after(Gesture::Hold(Press::Next)), Next::Settings(Via::HomeWifi));
+        assert_eq!(Next::after(Gesture::Hold(Press::Previous)), Next::ToggleBoxes, "left held: boxes on/off");
+        assert_eq!(parse_once("hold-left"), Some(Gesture::Hold(Press::Previous)));
         assert_eq!(Next::after(Gesture::Press(Press::Update)), Next::Wake(Wake::Button(Press::Update)));
     }
 

@@ -312,6 +312,9 @@ in the space that was free.
   beep comes when the LED goes off.
 - **Scheduled updates**: a stored photo not seen yet; once every stored photo
   has been on the screen, a new batch is downloaded.
+- **Left button held 10 s**: the calendar and weather boxes on or off
+  (the setting `show_boxes`, also a checkbox on the settings page). A full
+  sync follows, so the stored photos are prepared for the new look.
 - **Side buttons**: previous / next stored photo, no Wi-Fi. Photos seen this
   way count as seen.
 - **No Wi-Fi most of the time**: the device keeps a batch of 10 ready-to-show
