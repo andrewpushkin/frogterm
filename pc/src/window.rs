@@ -13,7 +13,8 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle, Rectangle, RoundedRectangle};
 use frogterm_core::app;
 use frogterm_core::app::Led;
-use frogterm_core::buttons::{Gesture, Holds, Press, ALL};
+use frogterm_core::beep;
+use frogterm_core::buttons::{Gesture, HoldSound, HoldSounds, Holds, Press, ALL};
 use frogterm_core::framebuf::{FrameBuffer, HEIGHT, WIDTH};
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use u8g2_fonts::types::{FontColor, HorizontalAlignment, VerticalPosition};
@@ -151,6 +152,7 @@ pub fn run(ui: &Shared, gestures: Sender<Gesture>) -> Result<()> {
     let mut clicked: Option<Press> = None;
     let start = Instant::now();
     let mut holds = Holds::new([false; 3], 0);
+    let mut sounds: [HoldSounds; 3] = Default::default();
     while window.is_open() && !window.is_key_down(Key::Escape) {
         if let Some(fb) = ui.screen.lock().unwrap().take() {
             old.copy_from_slice(&panel); // also from the middle of a fade
@@ -185,8 +187,22 @@ pub fn run(ui: &Shared, gestures: Sender<Gesture>) -> Result<()> {
                 }
         });
         let held = ALL.iter().zip(levels).find(|(_, d)| *d).map(|((p, _), _)| *p);
-        if let Some(g) = holds.poll(levels, start.elapsed().as_millis() as u64) {
-            let settings = ui.settings.load(Ordering::Relaxed);
+        let now_ms = start.elapsed().as_millis() as u64;
+        let gesture = holds.poll(levels, now_ms);
+        // as on the device: a beep when pressed, ticks from 5 s, a long beep at 10 s
+        let (busy, settings) = (ui.busy.load(Ordering::Relaxed), ui.settings.load(Ordering::Relaxed));
+        for (i, (p, _)) in ALL.iter().enumerate() {
+            let audible = frogterm_core::app::hold_sounds(*p, busy, settings);
+            match sounds[i].poll(holds.held_ms(i, now_ms)) {
+                Some(HoldSound::Down) if audible => crate::emulator::play(beep::PRESS),
+                Some(HoldSound::Tick) if audible => crate::emulator::play(beep::TICK),
+                _ => {}
+            }
+            if gesture == Some(Gesture::Hold(*p)) && audible {
+                crate::emulator::play(beep::LONG);
+            }
+        }
+        if let Some(g) = gesture {
             match route(g, ui.busy.load(Ordering::Relaxed), settings) {
                 // the device's rule: ignored with the busy pips, the wake goes on
                 Route::BusyPips => crate::emulator::play(frogterm_core::app::press_while_awake(match g {

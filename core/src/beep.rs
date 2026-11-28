@@ -16,6 +16,10 @@ pub const BUSY: &[Tone] =
 
 /// Short chirp: "I saw the button press" (right after the button wakes the device).
 pub const PRESS: &[Tone] = &[Tone { hz: 3000, ms: 50 }];
+/// A button held 5 s or longer: one tick per second until its hold.
+pub const TICK: &[Tone] = &[Tone { hz: 2600, ms: 70 }];
+/// A button held 10 s: its feature starts (settings mode, the boxes on/off).
+pub const LONG: &[Tone] = &[Tone { hz: 2600, ms: 3000 }];
 /// The final beep after a failed update (or a press that could not be done).
 pub const ERROR: &[Tone] =
     &[Tone { hz: 1000, ms: 100 }, Tone { hz: 0, ms: 80 }, Tone { hz: 1000, ms: 100 }, Tone { hz: 0, ms: 80 }, Tone { hz: 1000, ms: 100 }];
@@ -47,6 +51,17 @@ mod tests {
         assert!(pips.iter().all(|t| (2500..=4000).contains(&t.hz) && t.ms >= 40));
         for other in [SUCCESS, PRESS, ERROR] {
             assert_ne!(BUSY, other);
+        }
+    }
+
+    #[test]
+    fn a_hold_ticks_audibly_and_ends_with_a_3_s_beep() {
+        assert_eq!(TICK.len(), 1);
+        assert!((2500..=4000).contains(&TICK[0].hz) && TICK[0].ms >= 40 && TICK[0].ms <= 100, "a short audible tick");
+        assert_eq!(LONG, &[Tone { hz: LONG[0].hz, ms: 3000 }]);
+        assert!((2500..=4000).contains(&LONG[0].hz));
+        for other in [SUCCESS, PRESS, ERROR, BUSY] {
+            assert_ne!(TICK, other);
         }
     }
 

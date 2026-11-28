@@ -89,6 +89,13 @@ impl Holds {
         Holds { since: down.map(|d| d.then_some(0)), done: down }
     }
 
+    /// How long button `i` (in `ALL` order) has been down, while its
+    /// gesture has not come yet.
+    pub fn held_ms(&self, i: usize, now_ms: u64) -> Option<u64> {
+        let since = self.since.get(i).copied().flatten()?;
+        (!self.done[i]).then(|| now_ms.saturating_sub(since))
+    }
+
     /// The gesture since the last poll, if any.
     pub fn poll(&mut self, down: [bool; 3], now_ms: u64) -> Option<Gesture> {
         // one gesture per poll; a second button's change waits for the next one
@@ -147,6 +154,54 @@ pub fn parse_command(line: &str) -> Option<Command> {
         [b] => button(b).map(|p| Command::Gesture(Gesture::Press(p))),
         ["hold", b] => button(b).map(|p| Command::Gesture(Gesture::Hold(p))),
         _ => None,
+    }
+}
+
+/// A sound while a button is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldSound {
+    /// The button went down (`beep::PRESS`).
+    Down,
+    /// Held 5, 6, 7, 8, 9 s (`beep::TICK`).
+    Tick,
+    /// Held 10 s: its feature starts (`beep::LONG`, 3 s).
+    Long,
+}
+
+/// The sounds of one held button: a beep when it goes down, one tick per
+/// second from 5 s, a long beep at 10 s, then quiet until it is let go.
+#[derive(Debug, Default)]
+pub struct HoldSounds {
+    down: bool,
+    /// The last whole second that ticked (0: none yet).
+    ticked: u64,
+    long: bool,
+}
+
+impl HoldSounds {
+    pub fn new() -> HoldSounds {
+        HoldSounds::default()
+    }
+
+    /// The sound now, from how long the button is down (`None`: up).
+    pub fn poll(&mut self, held_ms: Option<u64>) -> Option<HoldSound> {
+        let Some(ms) = held_ms else {
+            *self = HoldSounds::default();
+            return None;
+        };
+        if !self.down {
+            self.down = true;
+            return Some(HoldSound::Down);
+        }
+        let secs = ms / 1000;
+        if ms >= HOLD_MS {
+            return (!std::mem::replace(&mut self.long, true)).then_some(HoldSound::Long);
+        }
+        if secs >= 5 && secs > self.ticked {
+            self.ticked = secs;
+            return Some(HoldSound::Tick);
+        }
+        None
     }
 }
 
@@ -310,6 +365,38 @@ mod tests {
         assert_eq!(parse_command("wifi"), Some(Command::Wifi));
         assert_eq!(parse_command(""), None);
         assert_eq!(parse_command("blue"), None);
+    }
+
+    #[test]
+    fn a_held_button_beeps_at_once_ticks_from_5_s_and_beeps_long_at_10_s() {
+        let mut s = HoldSounds::new();
+        assert_eq!(s.poll(None), None, "nothing down");
+        assert_eq!(s.poll(Some(0)), Some(HoldSound::Down), "a beep when pressed");
+        assert_eq!(s.poll(Some(100)), None);
+        assert_eq!(s.poll(Some(4999)), None, "quiet until 5 s");
+        let mut ticks = 0;
+        for ms in (5000..10_000).step_by(100) {
+            match s.poll(Some(ms)) {
+                Some(HoldSound::Tick) => ticks += 1,
+                None => {}
+                other => panic!("{other:?} at {ms}"),
+            }
+        }
+        assert_eq!(ticks, 5, "one per second: 5, 6, 7, 8, 9 s");
+        assert_eq!(s.poll(Some(10_000)), Some(HoldSound::Long), "the feature starts");
+        assert_eq!(s.poll(Some(15_000)), None, "then quiet");
+        assert_eq!(s.poll(None), None, "let go");
+        assert_eq!(s.poll(Some(0)), Some(HoldSound::Down), "the next press beeps again");
+    }
+
+    #[test]
+    fn a_hold_knows_how_long_each_button_is_down() {
+        let mut h = Holds::new(NONE, 0);
+        h.poll(GREEN, 1000);
+        assert_eq!(h.held_ms(0, 4000), Some(3000));
+        assert_eq!(h.held_ms(1, 4000), None, "right is up");
+        h.poll(GREEN, 1000 + HOLD_MS);
+        assert_eq!(h.held_ms(0, 1000 + HOLD_MS + 5), None, "its hold came: done");
     }
 
     #[test]

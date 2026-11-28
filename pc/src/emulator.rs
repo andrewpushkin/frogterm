@@ -302,7 +302,6 @@ impl Emulated {
         match toggled {
             Ok(shown) => {
                 log::info!("the calendar and weather boxes {}", if shown { "on" } else { "off" });
-                self.beep(beep::PRESS);
                 self.reload();
                 self.with_rules(|dev, rules, r| app::redraw(dev, state, rules, r))
             }
@@ -400,10 +399,8 @@ impl Emulated {
         let mut last_request = Instant::now();
         let end = loop {
             let finish = match gestures.try_recv().map(app::in_settings) {
-                Ok(app::InSettings::Finish) => {
-                    self.beep(beep::PRESS);
-                    true
-                }
+                // its beep came when the button went down
+                Ok(app::InSettings::Finish) => true,
                 // a hold: settings mode on that network instead
                 Ok(app::InSettings::Open(v)) => {
                     self.server = Some(server);
@@ -470,6 +467,8 @@ impl Emulated {
 pub fn play(tones: &[Tone]) {
     let sound = match tones {
         t if t == beep::PRESS => "chirp (press noticed)",
+        t if t == beep::TICK => "tick (held)",
+        t if t == beep::LONG => "long beep, 3 s (held 10 s: it starts)",
         t if t == beep::BUSY => "pip-pip-pip (busy, press ignored)",
         t if t == beep::SUCCESS => "beep (done, ready)",
         t if t == beep::ERROR => "low beep beep beep (failed, ready)",

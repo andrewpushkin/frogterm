@@ -56,7 +56,6 @@ pub fn toggle_boxes(part: &EspDefaultNvsPartition) -> bool {
     match changed {
         Ok(shown) => {
             log::info!("the calendar and weather boxes {}", if shown { "on" } else { "off" });
-            crate::board::play(frogterm_core::beep::PRESS);
             true
         }
         Err(e) => {

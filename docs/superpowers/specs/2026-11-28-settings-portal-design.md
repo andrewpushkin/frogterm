@@ -158,6 +158,14 @@ first, the firmware follows.
   copies `config.toml` into the device over the serial port (checked by the
   device, refused whole if it cannot run on it).
 
+## Hold sounds (added later, owner)
+
+- A button beeps when it goes down (the press chirp, no longer on release);
+  held 5 s it ticks once a second (5–9 s); at 10 s a long beep (3 s) and the
+  feature starts; then quiet. My calls: these sounds come where a press or
+  hold acts — from sleep every button, in settings mode green and right;
+  while the device is busy, presses keep the busy pips on release.
+
 ## Showing the boxes (added later, owner)
 
 - Setting `show_boxes` (true / false, on by default): the calendar and

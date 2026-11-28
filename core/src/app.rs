@@ -96,6 +96,17 @@ pub enum HoldAction {
     ToggleBoxes,
 }
 
+/// Does button `p` get the hold sounds now (a beep when pressed, ticks from
+/// 5 s, a long beep at 10 s; `buttons::HoldSounds`)? Asleep: every button;
+/// in settings mode: green and right (their press or hold acts); busy: no.
+pub fn hold_sounds(p: Press, busy: bool, settings: bool) -> bool {
+    match (busy, settings) {
+        (_, true) => p != Press::Previous,
+        (false, false) => true,
+        (true, false) => false,
+    }
+}
+
 pub fn hold_action(p: Press) -> HoldAction {
     via_for(p).map_or(HoldAction::ToggleBoxes, HoldAction::Settings)
 }
@@ -205,9 +216,8 @@ pub fn run(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r
         dev.led(Led::On);
         return left;
     }
-    if matches!(wake, Wake::Button(_)) {
-        dev.beep(beep::PRESS); // "I saw the press"
-    }
+    // the beep that says "I saw the press" came when the button went down
+    // (the device plays it while it watches the button, see `HoldSounds`)
     dev.led(Led::On);
     let (secs, now, outcome) = run_lit(dev, state, cfg, wake, r);
     match outcome {
@@ -264,11 +274,10 @@ pub fn via_for(p: Press) -> Option<Via> {
     }
 }
 
-/// The hold was seen: the press chirp and the LED on (busy), before the
-/// network starts.
+/// The hold was seen (its long beep has played): the LED on (busy), before
+/// the network starts.
 pub fn start_settings(dev: &mut impl Device) {
     log::info!("settings mode");
-    dev.beep(beep::PRESS);
     dev.led(Led::On);
 }
 
@@ -920,7 +929,7 @@ mod tests {
         assert_eq!(dev.online_calls, vec![3], "fresh info and unseen photos, still a full sync");
         assert_eq!(dev.shown, vec![Some(10)], "the first photo of the new batch");
         assert_eq!(dev.info.as_ref().map(|i| i.fetched_at), Some(T0));
-        assert_eq!(dev.beeps, vec!["press"], "the update itself is silent, the final beep comes when the rest ends");
+        assert_eq!(dev.beeps, Vec::<&str>::new(), "the update itself is silent, the final beep comes when the rest ends");
     }
 
     #[test]
@@ -970,7 +979,7 @@ mod tests {
         let mut st = State::default();
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Next), at(T0));
         assert!(dev.shown.is_empty());
-        assert_eq!(dev.beeps, vec!["press", "error"]);
+        assert_eq!(dev.beeps, vec!["error"]);
     }
 
     #[test]
@@ -999,13 +1008,13 @@ mod tests {
     fn the_final_beep_comes_when_the_rest_ends() {
         let (mut dev, mut st) = stocked(3);
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Next), at(T0));
-        assert_eq!(dev.beeps, vec!["press"]);
+        assert_eq!(dev.beeps, Vec::<&str>::new());
         run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0 + schedule::PANEL_REST_SECS));
-        assert_eq!(dev.beeps, vec!["press", "ok"]);
+        assert_eq!(dev.beeps, vec!["ok"]);
         assert_eq!(st.ready_beep, None, "played once");
         assert_eq!(dev.saved.as_ref().map(|s| s.ready_beep), Some(None));
         run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0 + schedule::PANEL_REST_SECS + 60));
-        assert_eq!(dev.beeps.len(), 2, "not again");
+        assert_eq!(dev.beeps.len(), 1, "not again");
     }
 
     #[test]
@@ -1013,9 +1022,9 @@ mod tests {
         let (mut dev, mut st) = stocked(3);
         dev.offline = true;
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), at(T0));
-        assert_eq!(dev.beeps, vec!["press"], "the failure screen is on the panel, which now rests");
+        assert_eq!(dev.beeps, Vec::<&str>::new(), "the failure screen is on the panel, which now rests");
         run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0 + schedule::PANEL_REST_SECS));
-        assert_eq!(dev.beeps, vec!["press", "error"]);
+        assert_eq!(dev.beeps, vec!["error"]);
     }
 
     #[test]
@@ -1046,7 +1055,7 @@ mod tests {
         let now = T0 + schedule::PANEL_REST_SECS;
         let secs = run(&mut dev, &mut st, &cfg(), Wake::Timer, at(now));
         assert_eq!(dev.leds, vec![Led::Off]);
-        assert_eq!(dev.beeps, vec!["press", "ok"], "ready: the final beep");
+        assert_eq!(dev.beeps, vec!["ok"], "ready: the final beep");
         assert_eq!(secs as i64, st.target - now, "back to sleep until the scheduled update");
         assert_eq!(dev.shown.len(), 1, "no refresh");
     }
@@ -1077,7 +1086,7 @@ mod tests {
         run(&mut dev, &mut st, &cfg, Wake::Button(Press::Next), at(T0 + 1));
         assert_eq!(dev.shown, vec![Some(1), Some(2)]);
         assert_eq!(dev.leds.last(), Some(&Led::Off), "no rest, nothing to wait for");
-        assert_eq!(dev.beeps, vec!["press", "ok", "press", "ok"], "ready at once: the final beep right away");
+        assert_eq!(dev.beeps, vec!["ok", "ok"], "ready at once: the final beep right away");
     }
 
     #[test]
@@ -1104,7 +1113,7 @@ mod tests {
         let r = Readings { battery_mv: Some(3300), ..at(T0) };
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), r);
         assert!(dev.shown.is_empty());
-        assert_eq!(dev.beeps, vec!["press", "error"]);
+        assert_eq!(dev.beeps, vec!["error"]);
     }
 
     #[test]
@@ -1191,6 +1200,17 @@ mod tests {
     }
 
     #[test]
+    fn hold_sounds_come_where_a_hold_does_something() {
+        for p in [Press::Update, Press::Next, Press::Previous] {
+            assert!(hold_sounds(p, false, false), "asleep: every button");
+            assert!(!hold_sounds(p, true, false), "busy: the busy pips instead");
+        }
+        assert!(hold_sounds(Press::Update, true, true), "settings mode: green finishes or switches");
+        assert!(hold_sounds(Press::Next, true, true));
+        assert!(!hold_sounds(Press::Previous, true, true), "left does nothing there");
+    }
+
+    #[test]
     fn a_left_hold_turns_the_boxes_on_or_off() {
         assert_eq!(hold_action(Press::Previous), HoldAction::ToggleBoxes);
         assert_eq!(hold_action(Press::Update), HoldAction::Settings(Via::AccessPoint));
@@ -1224,14 +1244,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_mode_chirps_and_draws_at_once_even_while_the_panel_rests() {
+    fn settings_mode_draws_at_once_even_while_the_panel_rests() {
         let (mut dev, mut st) = stocked(3);
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Next), at(T0));
         dev.beeps.clear();
         dev.leds.clear();
         start_settings(&mut dev);
         show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, Some(T0 + 20)).unwrap();
-        assert_eq!(dev.beeps, vec!["press"]);
+        assert_eq!(dev.beeps, Vec::<&str>::new());
         assert_eq!(dev.leds, vec![Led::On]);
         assert_eq!(dev.shown.len(), 2, "drawn although the panel rests");
         assert_eq!(st.last_refresh, Some(T0 + 20));

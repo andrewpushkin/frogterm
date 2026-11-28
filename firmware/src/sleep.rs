@@ -7,7 +7,8 @@ use std::sync::mpsc::{self, Receiver};
 use esp_idf_svc::sys;
 use frogterm_core::app;
 pub use frogterm_core::app::Wake;
-use frogterm_core::buttons::{self, Gesture, Holds, Press};
+use frogterm_core::beep;
+use frogterm_core::buttons::{self, Gesture, HoldSound, HoldSounds, Holds, Press};
 
 /// All buttons, in `buttons::ALL` order (green first).
 pub const BUTTON_GPIOS: [i32; 3] = [buttons::ALL[0].1 as i32, buttons::ALL[1].1 as i32, buttons::ALL[2].1 as i32];
@@ -87,6 +88,9 @@ pub fn ms() -> u64 {
 /// press; green or right still down at 10 s, a hold (settings mode). Every
 /// button acts on release, so this waits for it.
 pub fn gesture_after_wake(p: Press) -> Gesture {
+    // the beep when pressed (then ticks from 5 s; the long beep at 10 s comes
+    // with the hold, see `app.rs`)
+    crate::board::play(beep::PRESS);
     let Some(i) = buttons::ALL.iter().position(|(q, _)| *q == p) else { return Gesture::Press(p) };
     let down = levels();
     if !down[i] {
@@ -94,12 +98,17 @@ pub fn gesture_after_wake(p: Press) -> Gesture {
     }
     let start = ms();
     let mut holds = Holds::new(down, start);
+    let mut sounds = HoldSounds::new();
+    sounds.poll(Some(0)); // its beep: played above
     loop {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let now = ms();
         match holds.poll(levels(), now) {
             Some(g @ (Gesture::Press(q) | Gesture::Hold(q))) if q == p => return g,
             _ => {}
+        }
+        if sounds.poll(holds.held_ms(i, now)) == Some(HoldSound::Tick) {
+            crate::board::play(beep::TICK);
         }
         // `Holds` ends every gesture by then; this only guards the loop
         if now - start > buttons::HOLD_MS + 1000 {
@@ -123,10 +132,27 @@ pub fn spawn_gesture_listener() -> Receiver<Gesture> {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("buttons".into()).stack_size(4096).spawn(move || {
         let mut holds = Holds::ignoring(levels());
+        let mut sounds: [HoldSounds; 3] = Default::default();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            let Some(g) = holds.poll(levels(), ms()) else { continue };
-            if SETTINGS_MODE.load(Ordering::Relaxed) && app::in_settings(g) != app::InSettings::Busy {
+            let now = ms();
+            let gesture = holds.poll(levels(), now);
+            let settings = SETTINGS_MODE.load(Ordering::Relaxed);
+            // in settings mode green and right beep when pressed and tick
+            // from 5 s, as from sleep; the long beep comes with their hold
+            for (i, (p, _)) in buttons::ALL.iter().enumerate() {
+                let audible = app::hold_sounds(*p, true, settings);
+                match sounds[i].poll(holds.held_ms(i, now)) {
+                    Some(HoldSound::Down) if audible => crate::board::play(beep::PRESS),
+                    Some(HoldSound::Tick) if audible => crate::board::play(beep::TICK),
+                    _ => {}
+                }
+            }
+            let Some(g) = gesture else { continue };
+            if settings && app::in_settings(g) != app::InSettings::Busy {
+                if matches!(g, Gesture::Hold(_)) {
+                    crate::board::play(beep::LONG);
+                }
                 let _ = tx.send(g);
             } else {
                 let (Gesture::Press(p) | Gesture::Hold(p)) = g;

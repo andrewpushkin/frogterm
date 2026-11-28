@@ -263,6 +263,10 @@ fn run_inner() -> Result<std::convert::Infallible> {
     if let (Wake::PowerOn, Some(Gesture::Press(p) | Gesture::Hold(p))) = (wake, gesture) {
         wake = Wake::Button(p);
     }
+    // held 10 s: the long beep (3 s), then its feature starts
+    if let Some(Gesture::Hold(_)) = gesture {
+        crate::board::play(beep::LONG);
+    }
     log::info!("frogterm {} woke by {wake:?} ({gesture:?})", crate::ota::version());
     crate::ota::log_rollback();
     let p = Peripherals::take()?;
@@ -417,10 +421,8 @@ fn settings_mode(dev: &mut Reterminal, state: &mut State, via: Via, gestures: &R
     let idle_limit = Duration::from_secs(app::SETTINGS_IDLE_SECS);
     let secs = loop {
         let pressed = match gestures.recv_timeout(Duration::from_secs(1)).map(app::in_settings) {
-            Ok(app::InSettings::Finish) => {
-                dev.beep(beep::PRESS);
-                true
-            }
+            // its beep came when the button went down
+            Ok(app::InSettings::Finish) => true,
             // a hold: settings mode on that network; the radio cannot change
             // its mode in this wake, so the chip restarts into it
             Ok(app::InSettings::Open(v)) if v != via => {

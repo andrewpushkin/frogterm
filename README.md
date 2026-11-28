@@ -239,8 +239,11 @@ settings mode on its own Wi-Fi.
 
 ## Using it
 
-Every button acts **when it is let go**. The one thing that happens while a
-button is down: holding green or right for 10 s opens settings mode (below).
+Every button acts **when it is let go**; it beeps as soon as it goes down.
+The one thing that happens while a button is down is its 10-s hold: green
+or right opens settings mode (below), left turns the calendar and weather
+on or off. Held 5 s, it ticks once a second; at 10 s a long beep (3 s), and
+the feature starts.
 
 ### Settings mode
 
@@ -294,7 +297,9 @@ in the space that was free.
 
 | Sound | Meaning |
 |---|---|
-| short high chirp | button press accepted |
+| short high chirp | a button went down (heard) |
+| a tick per second | held 5 s or longer: its 10-s hold is coming |
+| long beep (3 s) | held 10 s: settings mode or the boxes on/off start |
 | three short high pips | busy: the press is ignored (press again when the LED is off) |
 | one beep | ready again after a good update (when the panel's 3-minute rest ends) |
 | three low beeps | ready again after a failed update (retried in 30 min, up to 3 times) |
