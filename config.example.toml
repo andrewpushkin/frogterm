@@ -47,8 +47,9 @@ calendars = [
 # --- Look ----------------------------------------------------------------------
 
 # Boxes over the photo: 100 = solid white, lower = the photo shows through
-# (lightened by this percentage), 0 = fully transparent. Default 50.
-# overlay_opacity = 50
+# (lightened by this percentage), 0 = fully transparent. Default 30 (the boxes
+# 70 % see-through).
+# overlay_opacity = 30
 
 # The calendar and weather boxes over the photo; false = the photo only.
 # A long press (10 s) of the left button on the frame turns them on or off.
