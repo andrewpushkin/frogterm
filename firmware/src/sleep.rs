@@ -24,6 +24,21 @@ pub fn wake_cause() -> Wake {
     }
 }
 
+/// After a wake from deep sleep the buttons' pins are still RTC IO (set up
+/// for the button wake): plain GPIO reads do not see them until they are
+/// given back (ESP-IDF: "reconfigure it using rtc_gpio_deinit"). Call after
+/// `wake_cause`, before reading any button.
+pub fn buttons_to_gpio() {
+    for &g in &BUTTON_GPIOS {
+        // SAFETY: plain ESP-IDF calls on the three button pins
+        unsafe {
+            sys::rtc_gpio_deinit(g);
+            sys::gpio_set_direction(g, sys::gpio_mode_t_GPIO_MODE_INPUT);
+            sys::gpio_set_pull_mode(g, sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY);
+        }
+    }
+}
+
 /// Why the chip restarted, if it was a crash (panic, watchdog, brownout)
 /// rather than a power-on or a wake from deep sleep.
 pub fn crash_reset() -> Option<&'static str> {

@@ -230,6 +230,9 @@ fn run_inner() -> Result<std::convert::Infallible> {
         deep_sleep(CRASH_PAUSE_SECS, schedule::arm_button(button_held()));
     }
     let mut wake = wake_cause();
+    // the pins were RTC IO for the button wake: back to GPIO, else a held
+    // button reads as let go (no 10-s hold, no presses while awake)
+    crate::sleep::buttons_to_gpio();
     // the serial console; right after a power-on (a reset) a typed button is
     // the one that woke the device, a typed settings file is stored
     let typed = crate::serial::boot(crate::serial::start(wake == Wake::PowerOn));
