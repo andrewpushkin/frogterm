@@ -72,6 +72,24 @@ pub fn veil(rgb: &mut [u8], area: &Rectangle, veil: &Rectangle, opacity: u8) {
     }
 }
 
+/// Lightens a dithered screen inside `area` by `opacity` percent: that share
+/// of its pixels turns white, in an even 4x4 pattern (the boxes over a stored
+/// photo, drawn at show time so the photo can be shown with or without them).
+pub fn veil_inks(fb: &mut FrameBuffer, area: &Rectangle, opacity: u8) {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let screen = Rectangle::new(Point::zero(), Size::new(WIDTH, HEIGHT));
+    let inter = area.intersection(&screen);
+    let o = u32::from(opacity.min(100));
+    for y in inter.rows() {
+        for x in inter.columns() {
+            // pixel (x, y) turns white when its threshold is under the opacity
+            if u32::from(BAYER[(y % 4) as usize][(x % 4) as usize]) * 100 < o * 16 {
+                fb.set(x as u32, y as u32, Ink::White);
+            }
+        }
+    }
+}
+
 /// The ink whose panel colour is closest to `(r, g, b)`.
 pub fn nearest_ink(r: i32, g: i32, b: i32) -> Ink {
     Ink::ALL
@@ -89,6 +107,24 @@ mod tests {
     use super::*;
     use crate::framebuf::{HEIGHT, WIDTH};
     use embedded_graphics::pixelcolor::RgbColor;
+
+    #[test]
+    fn a_veil_lightens_with_white_pixels_inside_its_box_only() {
+        let area = Rectangle::new(Point::new(100, 100), Size::new(40, 40));
+        let count = |fb: &FrameBuffer| {
+            (100..140).flat_map(|y| (100..140).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) == Ink::White).count()
+        };
+        for (opacity, white) in [(0u8, 0usize), (50, 800), (25, 400), (100, 1600)] {
+            let mut fb = FrameBuffer::new(Ink::Green);
+            veil_inks(&mut fb, &area, opacity);
+            assert_eq!(count(&fb), white, "{opacity} %: that share of the 1600 pixels");
+            assert_eq!(fb.get(99, 120), Ink::Green, "outside untouched");
+            assert_eq!(fb.get(140, 120), Ink::Green);
+        }
+        let mut fb = FrameBuffer::new(Ink::Green);
+        veil_inks(&mut fb, &Rectangle::new(Point::new(790, 470), Size::new(40, 40)), 50);
+        assert_eq!(count(&fb), 0, "clipped to the screen, no panic");
+    }
 
     fn image(f: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         let mut v = Vec::with_capacity((WIDTH * HEIGHT * 3) as usize);

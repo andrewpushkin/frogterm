@@ -282,20 +282,20 @@ impl Emulated {
         self.cfg.clone().context("no usable settings (hold green 10 s for the settings page)")
     }
 
-    /// The boxes' opacity; 100 (no lightened photo under them) while they
-    /// are not shown.
     fn box_opacity(&self, cfg: &Config) -> u8 {
-        if cfg.show_boxes {
-            self.opacity.unwrap_or(cfg.overlay_opacity)
-        } else {
-            100
-        }
+        self.opacity.unwrap_or(cfg.overlay_opacity)
     }
 
-    /// Left held 10 s: the boxes on or off in the settings file, then a full
-    /// sync (the photos are prepared for it). Returns the seconds to sleep.
+    /// Left held 10 s: the boxes on or off in the settings file, and the
+    /// photo on the panel drawn again with or without them (nothing else).
+    /// While the panel rests: the busy pips, nothing changes. Returns the
+    /// seconds to sleep.
     fn toggle_boxes(&mut self, state: &mut State) -> u64 {
         println!();
+        // while the panel rests (or without settings): as any press, busy
+        if self.with_rules(|_, rules, r| app::panel_resting(rules, state, r.now).unwrap_or(0)) > 0 {
+            return self.wake(state, Wake::Button(Press::Previous));
+        }
         let text = fs::read_to_string(&self.config_path).unwrap_or_default();
         let toggled = frogterm_core::config::toggle_show_boxes(&text)
             .and_then(|(t, shown)| fs::write(&self.config_path, t).map(|()| shown).map_err(Into::into));
@@ -304,7 +304,7 @@ impl Emulated {
                 log::info!("the calendar and weather boxes {}", if shown { "on" } else { "off" });
                 self.beep(beep::PRESS);
                 self.reload();
-                self.leave_settings(state)
+                self.with_rules(|dev, rules, r| app::redraw(dev, state, rules, r))
             }
             Err(e) => {
                 log::warn!("boxes on/off: {e:#}");
@@ -567,12 +567,10 @@ impl Emulated {
         let mut list = photo_list(&self.agent, &cfg, &list_path, now, std::mem::take(&mut self.refresh_album))?;
         let t = Instant::now();
         let seeds: Vec<u64> = (0..n).map(|_| self.rng.gen()).collect();
-        let (agent, list_ref, opacity) = (&self.agent, &list, self.box_opacity(&cfg));
+        let (agent, list_ref) = (&self.agent, &list);
         let results: Vec<Result<FrameBuffer, bool>> = std::thread::scope(|s| {
-            let handles: Vec<_> = seeds
-                .into_iter()
-                .map(|seed| s.spawn(move || random_screen(agent, list_ref, opacity, &mut StdRng::seed_from_u64(seed))))
-                .collect();
+            let handles: Vec<_> =
+                seeds.into_iter().map(|seed| s.spawn(move || random_screen(agent, list_ref, &mut StdRng::seed_from_u64(seed)))).collect();
             handles.into_iter().map(|h| h.join().unwrap_or(Err(false))).collect()
         });
         if results.iter().any(|r| matches!(r, Err(true))) {
@@ -611,13 +609,13 @@ fn photo_list(agent: &ureq::Agent, cfg: &Config, path: &Path, now: u64, refresh:
 /// Up to `ATTEMPTS` tries: a random photo (plus a tall partner if it is tall),
 /// each downloaded already sized for its slot and placed as the device does.
 /// `Err(true)` = the photo links expired.
-fn random_screen(agent: &ureq::Agent, list: &PhotoList, opacity: u8, rng: &mut StdRng) -> Result<FrameBuffer, bool> {
+fn random_screen(agent: &ureq::Agent, list: &PhotoList, rng: &mut StdRng) -> Result<FrameBuffer, bool> {
     let mut expired = false;
     for _ in 0..ATTEMPTS {
         let first = rng.gen_range(0..list.photos.len());
         let slots = screen::plan(&list.photos, first, screen::FRESH, |n| rng.gen_range(0..n));
         let mut fb = FrameBuffer::new(Ink::White);
-        match fill_slots(agent, list, &slots, opacity, &mut fb) {
+        match fill_slots(agent, list, &slots, &mut fb) {
             Ok(()) => return Ok(fb),
             Err((i, e)) => {
                 log::warn!("photo #{i}: {e:#}");
@@ -630,19 +628,13 @@ fn random_screen(agent: &ureq::Agent, list: &PhotoList, opacity: u8, rng: &mut S
 }
 
 /// Downloads and places every slot; on failure returns the photo index and the error.
-fn fill_slots(
-    agent: &ureq::Agent,
-    list: &PhotoList,
-    slots: &[Slot],
-    opacity: u8,
-    fb: &mut FrameBuffer,
-) -> Result<(), (usize, anyhow::Error)> {
+fn fill_slots(agent: &ureq::Agent, list: &PhotoList, slots: &[Slot], fb: &mut FrameBuffer) -> Result<(), (usize, anyhow::Error)> {
     for s in slots {
         let p = &list.photos[s.photo];
         let (w, h) = (s.area.size.width, s.area.size.height);
         let jpeg = net::download_photo(agent, p, w, h).map_err(|e| (s.photo, e))?;
         let rgb = decode(&jpeg.bytes, w, h).map_err(|e| (s.photo, e))?;
-        app::place_photo(fb, &s.area, rgb, opacity, p.taken).map_err(|e| (s.photo, e))?;
+        app::place_photo(fb, &s.area, rgb, p.taken).map_err(|e| (s.photo, e))?;
         log::info!(
             "photo #{} of {} ({}x{} {}, taken {}): {} KB as {w}x{h}",
             s.photo,
@@ -748,7 +740,7 @@ const STATE_HEADER: &str = "frogterm-state v1";
 /// The device's NVS state as text (out/state.txt).
 fn state_to_text(s: &State) -> String {
     format!(
-        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\n",
+        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nplain_stock {}\n",
         s.target,
         s.attempt,
         s.stock_count,
@@ -757,7 +749,8 @@ fn state_to_text(s: &State) -> String {
         s.current,
         u8::from(s.sync_failed),
         s.ready_beep.map_or("-", |ok| if ok { "ok" } else { "error" }),
-        u8::from(s.pending_sync)
+        u8::from(s.pending_sync),
+        u8::from(s.plain_stock)
     )
 }
 
@@ -779,6 +772,7 @@ fn state_from_text(text: &str) -> Option<State> {
             "sync_failed" => s.sync_failed = v == "1",
             "ready_beep" => s.ready_beep = if v == "-" { None } else { Some(v == "ok") },
             "pending_sync" => s.pending_sync = v == "1",
+            "plain_stock" => s.plain_stock = v == "1",
             _ => {}
         }
     }
@@ -830,6 +824,7 @@ mod tests {
             sync_failed: true,
             ready_beep: Some(false),
             pending_sync: true,
+            plain_stock: true,
         };
         assert_eq!(state_from_text(&state_to_text(&s)), Some(s));
         assert_eq!(state_from_text(&state_to_text(&State::default())), Some(State::default()));

@@ -9,7 +9,7 @@ use crate::beep::{self, Tone};
 use crate::buttons::{self, Gesture, Press};
 use crate::calendar::{self, DayEvent};
 use crate::date::Date;
-use crate::dither::{dither_area, veil};
+use crate::dither::{dither_area, veil_inks};
 use crate::framebuf::FrameBuffer;
 use crate::info::Info;
 use crate::layout::{
@@ -61,6 +61,10 @@ pub struct State {
     /// Settings mode ended: a full sync (as after a green press) is due at
     /// the next wake that is not early.
     pub pending_sync: bool,
+    /// The stored photos are plain (the boxes' veil is added when shown);
+    /// false: stored by an older firmware, lightened under the boxes — a new
+    /// batch replaces them at the next update.
+    pub plain_stock: bool,
 }
 
 /// Settings the wake logic needs.
@@ -334,6 +338,52 @@ pub fn leave_settings(dev: &mut impl Device, state: &mut State, cfg: &Config, r:
     run(dev, state, cfg, Wake::Timer, r)
 }
 
+/// Seconds the panel still rests (the device is busy), if it does: a hold
+/// checks this before it changes anything.
+pub fn panel_resting(cfg: &Config, state: &State, now: Option<i64>) -> Option<u64> {
+    now.filter(|_| cfg.panel_rest).and_then(|now| resting(now, state))
+}
+
+/// Left held 10 s (the boxes were just turned on or off): the photo on the
+/// panel drawn again, with or without them. No Wi-Fi, no other photo.
+/// Returns the seconds to sleep.
+pub fn redraw(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Readings) -> u64 {
+    let now = r.now.or_else(|| dev.clock());
+    dev.led(Led::On);
+    let shown = match (now, dev.load_screen(state.current)) {
+        (Some(now), Some(photo)) => {
+            let info =
+                dev.load_info().unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
+            let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), state.sync_failed);
+            match dev.show(fb) {
+                Ok(()) => {
+                    state.last_refresh = Some(now);
+                    true
+                }
+                Err(e) => {
+                    log::warn!("redraw: {e:#}");
+                    false
+                }
+            }
+        }
+        _ => {
+            log::warn!("redraw: no stored photo or no time");
+            false
+        }
+    };
+    state.ready_beep = Some(shown);
+    let secs = now.map_or_else(schedule::when_time_unknown, |now| (state.target - now).max(1) as u64);
+    let (led, secs) = led_while_asleep(now, state, secs);
+    if led == Led::Off {
+        if let Some(ok) = state.ready_beep.take() {
+            dev.beep(final_beep(ok));
+        }
+    }
+    dev.led(led);
+    dev.save_state(state);
+    secs
+}
+
 /// Seconds the panel still rests after its last refresh, if it does.
 fn resting(now: i64, state: &State) -> Option<u64> {
     schedule::panel_rest(now, state.last_refresh, schedule::PANEL_REST_SECS)
@@ -398,7 +448,9 @@ fn run_lit(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r
     // Timer: a stored photo not seen yet; once all were seen (also by
     // browsing), a new batch. What this wake has to fetch: nothing,
     // weather+calendar, or also photos
-    let unseen_slot = stock::next_unseen(state.seen, state.stock_count, state.current);
+    // photos stored by an older firmware (lightened under the boxes) count
+    // as seen: the next update brings a plain batch
+    let unseen_slot = stock::next_unseen(state.seen, state.stock_count, state.current).filter(|_| state.plain_stock);
     let photos_left = if unseen_slot.is_some() { stock::unseen(state.seen, state.stock_count) } else { 0 };
     // so is the wake after settings mode
     let pending_sync = std::mem::take(&mut state.pending_sync);
@@ -538,6 +590,7 @@ fn update(
             if saved > 0 {
                 log::info!("stored a new batch of {saved} photos");
                 state.stock_count = saved;
+                state.plain_stock = true;
             } else if state.stock_count > 0 {
                 log::warn!("no new photos, showing the stored ones again");
             }
@@ -599,12 +652,7 @@ pub fn fresh_info(now: i64, forecast: Option<Forecast>, events: Option<(Vec<DayE
 /// Puts one downloaded photo (`rgb`, sized to `area`) into a screen: lightened
 /// under the boxes when they are see-through, dithered to the panel's inks,
 /// with the date it was taken.
-pub fn place_photo(fb: &mut FrameBuffer, area: &Rectangle, mut rgb: Vec<u8>, opacity: u8, taken: Option<Date>) -> Result<()> {
-    if opacity < 100 {
-        for boxed in [events_rect(), weather_rect()] {
-            veil(&mut rgb, area, &boxed, opacity);
-        }
-    }
+pub fn place_photo(fb: &mut FrameBuffer, area: &Rectangle, rgb: Vec<u8>, taken: Option<Date>) -> Result<()> {
     dither_area(&rgb, area, fb)?;
     if let Some(taken) = taken {
         draw_photo_date(fb, area, taken);
@@ -627,6 +675,12 @@ pub fn compose(
     draw_photo_counter(&mut fb, n, total);
     if !cfg.show_boxes {
         return fb;
+    }
+    // the photo lightened under the boxes (stored plain: shown with or without them)
+    if cfg.opacity < 100 {
+        for boxed in [events_rect(), weather_rect()] {
+            veil_inks(&mut fb, &boxed, cfg.opacity);
+        }
     }
     let (today, secs) = tz::to_local(now);
     let now_hm = ((secs / 3600) as u8, (secs % 3600 / 60) as u8);
@@ -794,7 +848,52 @@ mod tests {
             dev.screens.insert(i, screen(i));
         }
         dev.info = Some(fresh_info(T0 - 60, None, Some((vec![], vec![])), None));
-        (dev, State { stock_count: n, ..State::default() })
+        (dev, State { stock_count: n, plain_stock: true, ..State::default() })
+    }
+
+    #[test]
+    fn photos_are_stored_plain_and_the_boxes_veil_them_when_drawn() {
+        use embedded_graphics::prelude::{Point, Size};
+        let mut fb = FrameBuffer::new(Ink::White);
+        let area = Rectangle::new(Point::zero(), Size::new(crate::framebuf::WIDTH, crate::framebuf::HEIGHT));
+        let green = [0u8, 160, 0].repeat((crate::framebuf::WIDTH * crate::framebuf::HEIGHT) as usize);
+        place_photo(&mut fb, &area, green, None).unwrap();
+        let c = crate::layout::weather_rect().center();
+        assert_eq!(fb.get(c.x as u32, c.y as u32), Ink::Green, "not lightened when stored");
+    }
+
+    #[test]
+    fn a_redraw_shows_the_same_photo_again_without_wifi() {
+        let (mut dev, mut st) = stocked(3);
+        st.current = 1;
+        st.target = T0 + 3600;
+        let secs = redraw(&mut dev, &mut st, &Config { show_boxes: false, ..cfg() }, at(T0));
+        assert_eq!(dev.shown, vec![Some(1)], "the photo on the panel, not a new one");
+        assert!(dev.online_calls.is_empty(), "no Wi-Fi");
+        assert_eq!(st.current, 1);
+        assert_eq!(st.last_refresh, Some(T0));
+        assert_eq!(secs, schedule::PANEL_REST_SECS as u64, "busy while the panel rests");
+        assert_eq!(dev.leds.last(), Some(&Led::On));
+        assert_eq!(dev.saved, Some(st));
+    }
+
+    #[test]
+    fn the_panel_resting_is_known_before_a_hold_acts() {
+        let (mut dev, mut st) = stocked(3);
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Next), at(T0));
+        assert_eq!(panel_resting(&cfg(), &st, Some(T0 + 60)), Some(120));
+        assert_eq!(panel_resting(&cfg(), &st, Some(T0 + 200)), None);
+        assert_eq!(panel_resting(&Config { panel_rest: false, ..cfg() }, &st, Some(T0 + 60)), None);
+    }
+
+    #[test]
+    fn photos_stored_the_old_way_are_replaced_once() {
+        let (mut dev, mut st) = stocked(3);
+        st.plain_stock = false; // lightened under the boxes by an older firmware
+        st.target = T0;
+        run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0));
+        assert_eq!(dev.online_calls, vec![3], "a new batch instead of a stored photo");
+        assert!(st.plain_stock);
     }
 
     #[test]

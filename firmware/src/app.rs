@@ -79,6 +79,7 @@ impl Nvs {
                 _ => None,
             },
             pending_sync: nvs.get_u8("pending_sync")? == Some(1),
+            plain_stock: nvs.get_u8("plain_stock")? == Some(1),
         };
         let cfg = crate::settings::load(&nvs);
         Ok((Nvs { nvs, last_ap }, state, cfg))
@@ -107,6 +108,7 @@ impl Nvs {
         let _ = nvs.set_u8("sync_failed", u8::from(s.sync_failed));
         let _ = nvs.set_u8("ready_beep", s.ready_beep.map_or(0, |ok| if ok { 1 } else { 2 }));
         let _ = nvs.set_u8("pending_sync", u8::from(s.pending_sync));
+        let _ = nvs.set_u8("plain_stock", u8::from(s.plain_stock));
         if let Some(t) = s.last_refresh {
             let _ = nvs.set_i64("refreshed", t);
         }
@@ -267,8 +269,6 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let sysloop = EspSystemEventLoop::take()?;
     let nvs_part = EspDefaultNvsPartition::take()?;
     crate::serial::set_nvs(&nvs_part);
-    // left held 10 s: the boxes on or off, stored before this wake reads its settings
-    let toggled = matches!(gesture, Some(Gesture::Hold(Press::Previous))) && crate::settings::toggle_boxes(&nvs_part);
     let (mut nvs, mut state, cfg) = Nvs::open(nvs_part.clone())?;
     if let Some(c) = &cfg {
         tz::set_zone(c.zone());
@@ -286,6 +286,13 @@ fn run_inner() -> Result<std::convert::Infallible> {
     });
     log::info!("room {room:?} (°C, %RH)");
     log::info!("RTC {rtc_now:?}");
+
+    // left held 10 s: the boxes on or off and the photo drawn again; while
+    // the panel rests nothing changes (the busy pips, as for any press)
+    let hold_left = matches!(gesture, Some(Gesture::Hold(Press::Previous)));
+    let resting = cfg.as_ref().is_some_and(|c| with_rules(c, |rules| app::panel_resting(rules, &state, rtc_now).is_some()));
+    let toggled = hold_left && !resting && cfg.is_some() && crate::settings::toggle_boxes(&nvs_part);
+    let cfg = if toggled { crate::settings::load(&nvs.nvs) } else { cfg };
 
     // settings mode switched to the other network restarts into it
     let switched = nvs.take_settings_via();
@@ -346,10 +353,10 @@ fn run_inner() -> Result<std::convert::Infallible> {
             let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0) };
             with_rules(cfg, |rules| app::run(&mut dev, &mut state, rules, wake, readings))
         }
-        // the photos are prepared for the new look: a full sync (after the panel's rest)
+        // the photo on the panel again, with or without the boxes; nothing else
         (Next::BoxesToggled, Some(cfg)) => {
             let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0) };
-            with_rules(cfg, |rules| app::leave_settings(&mut dev, &mut state, rules, readings))
+            with_rules(cfg, |rules| app::redraw(&mut dev, &mut state, rules, readings))
         }
         (Next::Wake(_) | Next::BoxesToggled, None) => schedule::when_time_unknown(), // not reached: no settings open settings mode
     };
@@ -373,16 +380,6 @@ enum Next {
     BoxesToggled,
 }
 
-/// The boxes' opacity; 100 (the photo not lightened under them) while they
-/// are not shown.
-fn box_opacity(cfg: &Config) -> u8 {
-    if cfg.show_boxes {
-        cfg.overlay_opacity
-    } else {
-        100
-    }
-}
-
 /// `f` with the wake logic's settings from `cfg`.
 fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
     let times = cfg.update_times();
@@ -390,7 +387,7 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         update_times: &times,
         refresh_minutes: cfg.refresh_minutes,
         photo_batch: cfg.photo_batch,
-        opacity: box_opacity(cfg),
+        opacity: cfg.overlay_opacity,
         show_boxes: cfg.show_boxes,
         place: cfg.label(),
         panel_rest: true,
@@ -507,9 +504,8 @@ fn online(cfg: &Config, net: &mut Net, now: i64, batch: u8, stored_list: Option<
         let screens = if batch > 0 {
             let t = std::time::Instant::now();
             let mut list = photo_list(cfg, net, &mut store, now, stored_list)?;
-            let screens: Vec<FrameBuffer> = (0..batch)
-                .filter_map(|_| random_screen(&mut list, &mut store, box_opacity(cfg), now).map_err(|e| log::warn!("{e:#}")).ok())
-                .collect();
+            let screens: Vec<FrameBuffer> =
+                (0..batch).filter_map(|_| random_screen(&mut list, &mut store, now).map_err(|e| log::warn!("{e:#}")).ok()).collect();
             log::info!("downloaded {} photo screens in {:.1} s", screens.len(), t.elapsed().as_secs_f32());
             screens
         } else {
@@ -601,8 +597,9 @@ fn read_album(net: &mut Net, share_link: &str) -> (Vec<Photo>, bool) {
 }
 
 /// Up to `ATTEMPTS` tries of: random photo (+ fresh tall partner), each slot
-/// downloaded already sized, veiled under the boxes and dithered into place.
-fn random_screen(list: &mut PhotoList, store: &mut Store, opacity: u8, now: i64) -> Result<FrameBuffer> {
+/// downloaded already sized and dithered into place (plain: the boxes' veil
+/// is added when it is shown).
+fn random_screen(list: &mut PhotoList, store: &mut Store, now: i64) -> Result<FrameBuffer> {
     // std seeds RandomState from the hardware RNG (esp_fill_random)
     let entropy = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), now);
     let mut seed = (now as u64) ^ entropy | 1;
@@ -642,10 +639,8 @@ fn random_screen(list: &mut PhotoList, store: &mut Store, opacity: u8, now: i64)
                 .collect()
         });
         let mut fb = FrameBuffer::new(Ink::White);
-        let filled = slots
-            .iter()
-            .zip(decoded)
-            .try_for_each(|(s, rgb)| app::place_photo(&mut fb, &s.area, rgb?, opacity, list.photos[s.photo].taken));
+        let filled =
+            slots.iter().zip(decoded).try_for_each(|(s, rgb)| app::place_photo(&mut fb, &s.area, rgb?, list.photos[s.photo].taken));
         match filled {
             Ok(()) => return Ok(fb),
             Err(e) => {

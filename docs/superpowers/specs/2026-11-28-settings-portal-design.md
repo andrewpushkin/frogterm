@@ -164,9 +164,14 @@ first, the firmware follows.
   weather boxes over the photo. A checkbox on the page, and a 10-s hold of
   the left button turns it the other way (the press chirp at the 10-s mark;
   left's hold replaces "left held 10 s is a press" and the 60-s stuck rule).
-- My calls: off draws the photo only (the photo counter stays); photos are
-  then prepared without the lightened patches under the boxes, so a change
-  is followed by a full sync (as after settings mode, after the panel's rest).
+- Owner: the hold changes the boxes and nothing else — the photo on the
+  panel is drawn again with or without them (no sync, no other photo).
+- My calls: off draws the photo only (the photo counter stays). Stored
+  photos are now plain; the boxes' veil is added when the screen is drawn,
+  as an even 4x4 pattern of white pixels over the dithered photo (before:
+  lightened in RGB before dithering, which baked it into the stored photo).
+  Photos stored the old way are replaced once by the next update
+  (`State.plain_stock`). While the panel rests the hold gets the busy pips.
 
 ## Firmware update from the page (added 2026-11-28, owner)
 
