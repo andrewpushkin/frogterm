@@ -173,6 +173,11 @@ fn act(line: &str, upload: &mut Upload) {
         }
         return;
     }
+    if let Some(rest) = line.trim().strip_prefix("wifi ") {
+        let args: Vec<&str> = rest.split_whitespace().collect();
+        crate::portal::radio_command(&args);
+        return;
+    }
     match parse_command(line) {
         Some(Command::Version) => log::info!("serial: frogterm {}", crate::ota::version()),
         Some(Command::Wifi) => crate::portal::log_radio(),

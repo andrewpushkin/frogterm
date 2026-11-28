@@ -76,8 +76,13 @@ impl<'d> Epd<'d> {
     }
 
     /// BUSY is LOW while the panel works. The CPU light-sleeps meanwhile
-    /// (the panel refreshes on its own) and wakes when BUSY goes high.
+    /// (the panel refreshes on its own) and wakes when BUSY goes high; not
+    /// while Wi-Fi is on (settings mode): light sleep silences the radio (the
+    /// device's own network vanished, the home Wi-Fi lost the device).
     fn wait_idle(&mut self, timeout_ms: u32, what: &str) -> Result<()> {
+        if crate::portal::radio_on() {
+            return self.wait_idle_polling(timeout_ms, what);
+        }
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         while self.busy.is_low() {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -89,8 +94,7 @@ impl<'d> Epd<'d> {
         Ok(())
     }
 
-    /// Plain polling, kept for comparison/debugging.
-    #[allow(dead_code)]
+    /// Plain polling: while Wi-Fi is on.
     fn wait_idle_polling(&mut self, timeout_ms: u32, what: &str) -> Result<()> {
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         FreeRtos::delay_ms(1);

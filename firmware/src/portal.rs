@@ -23,6 +23,14 @@ use frogterm_core::portal;
 
 use crate::net::Net;
 
+/// Wi-Fi is on (settings mode): the panel must not light-sleep meanwhile.
+static RADIO_ON: AtomicBool = AtomicBool::new(false);
+
+/// Wi-Fi is on for settings mode (see `epd`).
+pub fn radio_on() -> bool {
+    RADIO_ON.load(Ordering::Relaxed)
+}
+
 /// Requests (the form) larger than this are refused.
 const MAX_BODY: usize = 16 * 1024;
 /// The device's side of the page: it needs its Wi-Fi settings.
@@ -73,6 +81,7 @@ impl Portal {
         if unsafe { esp_idf_svc::sys::esp_wifi_set_ps(esp_idf_svc::sys::wifi_ps_type_t_WIFI_PS_NONE) } != esp_idf_svc::sys::ESP_OK {
             log::warn!("settings mode: Wi-Fi power saving stays on");
         }
+        RADIO_ON.store(true, Ordering::Relaxed);
         let last_request = Arc::new(AtomicU32::new(now_ms()));
         let installed = Arc::new(AtomicBool::new(false));
         let server = serve(nvs, last_request.clone(), installed.clone())?;
@@ -101,6 +110,7 @@ impl Portal {
             }
             Network::Home(net) => net.stop(),
         }
+        RADIO_ON.store(false, Ordering::Relaxed);
         log::info!("settings page closed");
     }
 }
@@ -136,6 +146,38 @@ fn access_point(modem: Modem<'static>, sysloop: EspSystemEventLoop, nvs: EspDefa
     let ip = wifi.wifi().ap_netif().get_ip_info().map(|i| i.ip.to_string()).unwrap_or_default();
     log::info!("access point up at {ip}");
     Ok(wifi)
+}
+
+/// Radio experiments over the serial console (`wifi channel N`, `wifi bw20`,
+/// `wifi bw40`, `wifi ps on|off`, `wifi power DBM`, `wifi restart`), then
+/// the radio's state.
+pub fn radio_command(args: &[&str]) {
+    // SAFETY: plain ESP-IDF calls on the running Wi-Fi
+    let err = unsafe {
+        match args {
+            ["channel", n] => {
+                let mut cfg: sys::wifi_config_t = Default::default();
+                sys::esp_wifi_get_config(sys::wifi_interface_t_WIFI_IF_AP, &mut cfg);
+                cfg.ap.channel = n.parse().unwrap_or(1);
+                sys::esp_wifi_set_config(sys::wifi_interface_t_WIFI_IF_AP, &mut cfg)
+            }
+            ["bw20"] => sys::esp_wifi_set_bandwidth(sys::wifi_interface_t_WIFI_IF_AP, sys::wifi_bandwidth_t_WIFI_BW_HT20),
+            ["bw40"] => sys::esp_wifi_set_bandwidth(sys::wifi_interface_t_WIFI_IF_AP, sys::wifi_bandwidth_t_WIFI_BW_HT40),
+            ["ps", "on"] => sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM),
+            ["ps", "off"] => sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_NONE),
+            ["power", dbm] => sys::esp_wifi_set_max_tx_power((dbm.parse::<f32>().unwrap_or(20.0) * 4.0) as i8),
+            ["restart"] => {
+                sys::esp_wifi_stop();
+                sys::esp_wifi_start()
+            }
+            _ => {
+                log::warn!("serial: wifi channel N | bw20 | bw40 | ps on | ps off | power DBM | restart");
+                sys::ESP_OK
+            }
+        }
+    };
+    log::info!("serial: wifi {} -> {}", args.join(" "), if err == sys::ESP_OK { "ok".to_string() } else { format!("error {err}") });
+    log_radio();
 }
 
 /// The radio as it is now (for finding Wi-Fi problems): mode, the access
