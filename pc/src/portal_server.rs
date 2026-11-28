@@ -246,17 +246,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), FILE.replace("Tel Aviv", "Haifa"));
     }
 
-    /// A frogterm app image of `len` bytes (larger than the form limit).
+    /// A frogterm app image of `len` bytes (larger than the form limit),
+    /// ending with its checksum.
     fn firmware(len: usize, full_image: bool) -> Vec<u8> {
-        let mut b = vec![0u8; len];
+        let mut b = vec![0u8; len - 32];
         b[0] = 0xE9;
         b[12] = 9;
+        b[23] = 1;
         if !full_image {
             b[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
         }
         let tag = b"<frogterm-version:85>";
-        b[len - 100..len - 100 + tag.len()].copy_from_slice(tag);
+        b[len - 200..len - 200 + tag.len()].copy_from_slice(tag);
+        let hash = frogterm_core::sha256::digest(&b);
+        b.extend_from_slice(&hash);
         b
+    }
+
+    #[test]
+    fn a_damaged_firmware_is_refused_by_its_checksum() {
+        let path = scratch("update-damaged");
+        let mut b = firmware(50 * 1024, false);
+        b[10_000] ^= 1;
+        let (answer, _) = upload(&path, b);
+        assert!(answer.starts_with("HTTP/1.1 400") && answer.contains("damaged"), "{answer}");
     }
 
     fn upload(path: &Path, body: Vec<u8>) -> (String, Served) {

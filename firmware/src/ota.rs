@@ -7,7 +7,7 @@
 use anyhow::{anyhow, bail, Result};
 use esp_idf_svc::nvs::{EspNvs, NvsDefault};
 use esp_idf_svc::sys::{self, esp};
-use frogterm_core::firmware::{self, TagScanner, UPDATE_SITE};
+use frogterm_core::firmware::{self, HashCheck, TagScanner, UPDATE_SITE};
 
 use crate::net::{HttpStatus, Net};
 
@@ -64,6 +64,8 @@ pub struct Install {
     ota: Option<(sys::esp_ota_handle_t, *const sys::esp_partition_t)>,
     written: usize,
     scanner: TagScanner,
+    /// The checksum at the end (a SHA-256 of all before it), checked as it comes.
+    hash: HashCheck,
 }
 
 impl Install {
@@ -73,12 +75,13 @@ impl Install {
             Some(n) if n > firmware::MAX_IMAGE => {
                 bail!("this file is larger than the {} MB a firmware may have", firmware::MAX_IMAGE / (1024 * 1024))
             }
-            _ => Ok(Install { size, head: Vec::new(), ota: None, written: 0, scanner: TagScanner::new() }),
+            _ => Ok(Install { size, head: Vec::new(), ota: None, written: 0, scanner: TagScanner::new(), hash: HashCheck::new() }),
         }
     }
 
     pub fn feed(&mut self, piece: &[u8]) -> Result<()> {
         self.scanner.feed(piece);
+        self.hash.feed(piece);
         if self.ota.is_some() {
             return self.write(piece);
         }
@@ -110,13 +113,14 @@ impl Install {
             .map_err(|e| anyhow!("writing the firmware failed ({e})"))
     }
 
-    /// The whole firmware came: checked (checksum, SHA-256, frogterm's tag)
-    /// and made the one to boot. Returns its version.
+    /// The whole firmware came: checked (its checksum, frogterm's tag; then
+    /// ESP-IDF's own check) and made the one to boot. Returns its version.
     pub fn finish(mut self) -> Result<String> {
         let complete = self.ota.is_some() && self.size.is_none_or(|n| n == self.written);
         if !complete {
             bail!("the firmware was cut off");
         }
+        std::mem::take(&mut self.hash).finish()?;
         let Some(version) = self.scanner.version().map(str::to_string) else { bail!("this is not frogterm firmware") };
         let Some((handle, part)) = self.ota.take() else { bail!("the firmware was cut off") };
         // esp_ota_end frees the handle in any case

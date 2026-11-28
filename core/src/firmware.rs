@@ -1,8 +1,12 @@
-//! Checks a firmware file uploaded on the settings page before (and while)
-//! the device installs it: an ESP32-S3 app image (`firmware.bin`, not the
-//! full flash image) that carries frogterm's version tag.
+//! Checks a firmware file before (and while) the device installs it: an
+//! ESP32-S3 app image (`firmware.bin`, not the full flash image) that carries
+//! frogterm's version tag and ends with its checksum — the SHA-256 of all the
+//! bytes before it, which the build appends (header flag "hash appended").
+//! ESP-IDF checks the image once more when the update ends.
 
 use anyhow::{bail, Result};
+
+use crate::sha256::Sha256;
 
 /// The largest firmware the update slots hold.
 pub const MAX_IMAGE: usize = 0x30_0000;
@@ -24,6 +28,8 @@ pub fn newer(running: &str, latest: &str) -> bool {
 
 /// Bytes `check_header` needs.
 pub const HEADER_LEN: usize = 36;
+/// The checksum at the end of the image: a SHA-256.
+pub const HASH_LEN: usize = 32;
 
 const IMAGE_MAGIC: u8 = 0xE9;
 const ESP32S3_CHIP_ID: u16 = 9;
@@ -44,7 +50,47 @@ pub fn check_header(head: &[u8]) -> Result<()> {
     if u32::from_le_bytes([head[32], head[33], head[34], head[35]]) != APP_DESC_MAGIC {
         bail!("this is a full flash image (bootloader first), e.g. firmware-full.bin: upload firmware.bin");
     }
+    if head[23] != 1 {
+        bail!("this firmware has no checksum at its end, so it cannot be checked");
+    }
     Ok(())
+}
+
+/// The checksum of a file that comes in pieces: the SHA-256 of everything
+/// but its last `HASH_LEN` bytes, which must equal them.
+pub struct HashCheck {
+    sha: Sha256,
+    /// The last bytes so far (the checksum, once the file is whole).
+    tail: Vec<u8>,
+}
+
+impl Default for HashCheck {
+    fn default() -> Self {
+        HashCheck::new()
+    }
+}
+
+impl HashCheck {
+    pub fn new() -> HashCheck {
+        HashCheck { sha: Sha256::new(), tail: Vec::with_capacity(2 * HASH_LEN) }
+    }
+
+    pub fn feed(&mut self, piece: &[u8]) {
+        self.tail.extend_from_slice(piece);
+        if self.tail.len() > HASH_LEN {
+            let n = self.tail.len() - HASH_LEN;
+            self.sha.update(&self.tail[..n]);
+            self.tail.drain(..n);
+        }
+    }
+
+    /// The whole file came: does its checksum match?
+    pub fn finish(self) -> Result<()> {
+        if self.tail.len() < HASH_LEN || self.sha.finish()[..] != self.tail[..] {
+            bail!("the firmware is damaged: its checksum does not match (download it again)");
+        }
+        Ok(())
+    }
 }
 
 /// Finds the version tag in a file that comes in pieces.
@@ -97,6 +143,9 @@ pub fn check_image(bytes: &[u8]) -> Result<String> {
         bail!("this file is larger than the {} MB a firmware may have", MAX_IMAGE / (1024 * 1024));
     }
     check_header(bytes)?;
+    let mut hash = HashCheck::new();
+    hash.feed(bytes);
+    hash.finish()?;
     let mut scanner = TagScanner::new();
     scanner.feed(bytes);
     match scanner.version() {
@@ -113,16 +162,62 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// An app image as the build makes it: header, app description, the tag.
+    /// An app image as the build makes it: header, app description, the
+    /// tag, and the SHA-256 of all that at the end.
     fn app(version: &str) -> Vec<u8> {
         let mut b = vec![0u8; 4096];
         b[0] = 0xE9;
         b[1] = 7;
         b[12..14].copy_from_slice(&9u16.to_le_bytes());
+        b[23] = 1; // hash appended
         b[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
         let tag = format!("<frogterm-version:{version}>");
         b[3000..3000 + tag.len()].copy_from_slice(tag.as_bytes());
+        with_hash(b)
+    }
+
+    fn with_hash(mut b: Vec<u8>) -> Vec<u8> {
+        let h = crate::sha256::digest(&b);
+        b.extend_from_slice(&h);
         b
+    }
+
+    #[test]
+    fn a_damaged_or_cut_firmware_is_refused_by_its_checksum() {
+        let good = app("85");
+        let mut flipped = good.clone();
+        flipped[2000] ^= 0x01;
+        let e = check_image(&flipped).unwrap_err().to_string();
+        assert!(e.contains("damaged"), "{e}");
+        let e = check_image(&good[..good.len() - 1]).unwrap_err().to_string();
+        assert!(e.contains("damaged"), "cut off: {e}");
+        let mut hash_flipped = good.clone();
+        *hash_flipped.last_mut().unwrap() ^= 0x80;
+        assert!(check_image(&hash_flipped).is_err(), "a wrong checksum");
+        let mut no_hash = good[..good.len() - 32].to_vec();
+        no_hash[23] = 0;
+        let e = check_image(&no_hash).unwrap_err().to_string();
+        assert!(e.contains("checksum"), "{e}");
+    }
+
+    #[test]
+    fn the_checksum_is_checked_as_the_file_comes() {
+        let good = app("85");
+        for size in [1, 31, 32, 33, 1000] {
+            let mut c = HashCheck::new();
+            good.chunks(size).for_each(|p| c.feed(p));
+            assert!(c.finish().is_ok(), "pieces of {size}");
+        }
+        let mut c = HashCheck::new();
+        c.feed(&good[..20]);
+        assert!(c.finish().is_err(), "shorter than a checksum");
+    }
+
+    #[test]
+    fn the_built_firmware_passes() {
+        // build/frogterm.bin of the last `make firmware`, if there is one
+        let Ok(bytes) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/frogterm.bin")) else { return };
+        assert!(check_image(&bytes).is_ok(), "{:?}", check_image(&bytes));
     }
 
     #[test]
@@ -160,9 +255,11 @@ mod tests {
         jpeg[0] = 0xFF;
         assert!(check_header(&jpeg).is_err());
         assert!(check_header(&[0xE9; 10]).unwrap_err().to_string().contains("too short"));
+        // another project's firmware: whole, with its own good checksum
         let mut foreign = app("85");
+        foreign.truncate(foreign.len() - HASH_LEN);
         foreign[3000..3010].copy_from_slice(b"xxxxxxxxxx");
-        assert!(check_image(&foreign).unwrap_err().to_string().contains("not frogterm"));
+        assert!(check_image(&with_hash(foreign)).unwrap_err().to_string().contains("not frogterm"));
         assert!(check_image(&vec![0u8; MAX_IMAGE + 1]).unwrap_err().to_string().contains("larger"));
     }
 

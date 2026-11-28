@@ -271,7 +271,9 @@ In settings mode the page also has a **Firmware** box: it shows the running
 version; choose `firmware.bin` of a [release](https://github.com/andrewpushkin/frogterm/releases)
 (download it before joining `frogterm-setup`, which has no internet) and
 press **Install**. The device checks the file while it arrives (a whole
-ESP32-S3 frogterm firmware, not `firmware-full.bin`), writes it next to the
+ESP32-S3 frogterm firmware, not `firmware-full.bin`, and its checksum: the
+last 32 bytes are the SHA-256 of all before them, so a damaged or cut-off
+file is refused; automatic updates are checked the same way), writes it next to the
 running one, leaves settings mode and restarts with it at once; settings and stored photos
 stay. If the new firmware crashes or hangs before its first normal sleep,
 the device goes back to the previous one by itself at the next restart.

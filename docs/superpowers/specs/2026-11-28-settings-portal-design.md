@@ -169,6 +169,11 @@ first, the firmware follows.
   version tag (e.g. `firmware-full.bin`, another project's firmware, a cut-off
   upload), then leaves settings mode and boots it. Settings, stored photos
   and weather stay.
+- **Checksum** (owner, later): the last 32 bytes of an app image are the
+  SHA-256 of all before it (the build appends it); the device computes it
+  while the file streams in (upload or automatic update) and refuses a
+  mismatch as damaged, before ESP-IDF's own check; the emulator checks the
+  same way (core `sha256`, `firmware::HashCheck`, no new crate).
 - **Rollback** (owner approved): a new firmware that crashes or hangs before
   its first normal deep sleep is thrown out at the next restart and the
   previous one boots again. Needs the bootloader built with the firmware
