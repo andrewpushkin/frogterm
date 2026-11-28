@@ -24,6 +24,23 @@ pub enum Icon {
     Snow,
 }
 
+impl Icon {
+    /// How much it matters to see: a column of two hours shows the higher.
+    pub fn severity(self) -> u8 {
+        match self {
+            Icon::Clear => 0,
+            Icon::PartlyCloudy => 1,
+            Icon::Cloudy => 2,
+            Icon::Fog => 3,
+            Icon::Drizzle => 4,
+            Icon::Showers => 5,
+            Icon::Rain => 6,
+            Icon::Snow => 7,
+            Icon::Thunder => 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HourSlot {
     /// Local hour 0–23.
@@ -116,6 +133,14 @@ pub fn parse_forecast(json: &str) -> Result<Forecast> {
         let humidity_pct = h["relative_humidity_2m"][i].as_f64().map(|v| v.round().clamp(0.0, 100.0) as u8);
         let wind_kmh = h["wind_speed_10m"][i].as_f64().map(|v| v as f32);
         slots.push(HourSlot { hour, temp_c, precip_pct, uv, is_day, moon: 0.0, icon: icon_for(code), humidity_pct, wind_kmh });
+    }
+    // a column on the screen stands for two hours (`STEP_HOURS`): each hour's
+    // sky is the worse of it and the next, so a storm at 9:00 shows at 8:00
+    for i in 0..slots.len().saturating_sub(1) {
+        let next = slots[i + 1].icon;
+        if next.severity() > slots[i].icon.severity() {
+            slots[i].icon = next;
+        }
     }
     if slots.is_empty() {
         bail!("forecast has no hours");
@@ -235,10 +260,24 @@ mod tests {
         assert_eq!(f.slots[0].hour, 13);
         assert_eq!((f.slots[0].temp_c, f.slots[0].precip_pct, f.slots[0].uv), (21.5, 0, 3.4));
         assert_eq!(f.slots[0].icon, Icon::Cloudy);
-        assert_eq!(f.slots[3].icon, Icon::Rain);
+        assert_eq!(f.slots[3].icon, Icon::Thunder, "16:00 rain, 17:00 a storm: the column shows the storm");
         assert_eq!(f.slots[3].precip_pct, 35);
         assert_eq!(f.slots[4].icon, Icon::Thunder);
         assert_eq!(f.slots[5].hour, 18);
+    }
+
+    #[test]
+    fn a_column_shows_the_worst_sky_of_its_two_hours() {
+        // codes 13:00..19:00: overcast, partly, partly, rain, thunderstorm, clear, clear
+        let f = parse_forecast(FORECAST).unwrap();
+        assert_eq!(f.slots[0].icon, Icon::Cloudy, "13:00 overcast beats 14:00 partly cloudy");
+        assert_eq!(f.slots[3].icon, Icon::Thunder, "a storm in the second hour shows");
+        assert_eq!(f.slots[4].icon, Icon::Thunder);
+        assert_eq!(f.slots[5].icon, Icon::Clear);
+        assert_eq!(f.slots[6].icon, Icon::Clear, "the last hour: its own");
+        let order =
+            [Icon::Clear, Icon::PartlyCloudy, Icon::Cloudy, Icon::Fog, Icon::Drizzle, Icon::Showers, Icon::Rain, Icon::Snow, Icon::Thunder];
+        assert!(order.windows(2).all(|w| w[0].severity() < w[1].severity()), "a thunderstorm above all");
     }
 
     /// `n` consecutive hours from 13:00 (UTC+2), as stored after a fetch.

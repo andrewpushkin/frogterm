@@ -529,10 +529,17 @@ pub fn draw_icon<D: DrawTarget<Color = Ink>>(target: &mut D, icon: Icon, center:
             drops(&mut t, &g, (-2, 1));
         }
         Icon::Thunder => {
-            cloud(&mut t, &g, (0, -3));
-            let bolt = PrimitiveStyleBuilder::new().fill_color(Ink::Yellow).stroke_color(Ink::Black).stroke_width(1).build();
-            let _ = Triangle::new(g.p(4, 8), g.p(-5, 15), g.p(1, 15)).into_styled(bolt).draw(&mut t);
-            let _ = Triangle::new(g.p(-1, 13), g.p(5, 13), g.p(-4, 20)).into_styled(bolt).draw(&mut t);
+            // a big zigzag bolt over the cloud's lower half (yellow, black
+            // edge): seen at a glance, not mistaken for a cloud
+            cloud(&mut t, &g, (0, -4));
+            let edge = PrimitiveStyle::with_fill(Ink::Black);
+            let fill = PrimitiveStyle::with_fill(Ink::Yellow);
+            let upper = |dx: i32| Triangle::new(g.p(9 + dx, 1 - dx), g.p(-8 - dx, 13 + dx), g.p(3 + dx, 13 + dx));
+            let lower = |dx: i32| Triangle::new(g.p(-3 - dx, 9 - dx), g.p(10 + dx, 9 - dx), g.p(-7 - dx, 21 + dx));
+            for (style, grow) in [(edge, 2), (fill, 0)] {
+                let _ = upper(grow).into_styled(style).draw(&mut t);
+                let _ = lower(grow).into_styled(style).draw(&mut t);
+            }
         }
         Icon::Snow => {
             cloud(&mut t, &g, (0, -3));
@@ -1040,6 +1047,14 @@ mod tests {
     fn icon_inks(icon: Icon, night: Option<f32>) -> (usize, usize, usize) {
         let fb = icon_fb(icon, night);
         (count(&fb, Ink::Yellow), count(&fb, Ink::Red), count(&fb, Ink::Black))
+    }
+
+    #[test]
+    fn a_thunderstorm_has_a_big_lightning_bolt() {
+        let (yellow, _, _) = icon_inks(Icon::Thunder, None);
+        assert!(yellow >= 40, "{yellow} yellow pixels: the bolt must be seen, not just the cloud");
+        let (yellow, _, _) = icon_inks(Icon::Thunder, Some(0.5));
+        assert!(yellow >= 40, "at night too: {yellow}");
     }
 
     #[test]
