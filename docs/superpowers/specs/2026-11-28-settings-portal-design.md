@@ -151,6 +151,9 @@ first, the firmware follows.
   existing fonts.
 - Whether the firmware's first step keeps a build-time `config.toml` as a
   seed for an empty NVS (handy for the owner's own device) — off by default.
+  Owner later: `make flash` never touches the settings; `make settings`
+  copies `config.toml` into the device over the serial port (checked by the
+  device, refused whole if it cannot run on it).
 
 ## Firmware update from the page (added 2026-11-28, owner)
 

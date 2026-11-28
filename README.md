@@ -64,12 +64,11 @@ cp config.example.toml config.toml
 the PC. The emulator reads it when it runs, and its **settings page** edits
 it (see below). The device keeps its own copy of the same settings (in its
 NVS flash) and edits it with the same page in its **settings mode** (see
-"Using it"), so changing a setting needs no flashing. **`make flash` copies
-`config.toml` into the device**: its first wake after flashing replaces the
-device's settings with the file. Changes made on the device's page after
-that stay until the next `make flash` — put them into `config.toml` too, or
-flash with `NO_CONFIG=1` to keep the device's settings. `build/frogterm.bin`
-(`make`) never contains your settings.
+"Using it"), so changing a setting needs no flashing. **`make settings`**
+copies `config.toml` into the device over the USB cable (no flashing): the
+device checks it with its own rules and keeps its old settings if it cannot
+run on it. **`make flash` only flashes**: the device keeps its settings. The
+firmware never contains your settings.
 
 ## Where to get your real data
 
@@ -199,8 +198,8 @@ Then in WSL:
 
 ```sh
 make                              # firmware -> build/frogterm.bin
-make flash USBIPD_BUSID=2-3       # attaches the USB port to WSL and flashes, with config.toml
-make flash NO_CONFIG=1            # flashes, the device keeps its own settings
+make flash USBIPD_BUSID=2-3       # attaches the USB port to WSL and flashes (settings stay)
+make settings                     # config.toml into the device's settings (no flashing)
 make monitor                      # serial log (Ctrl+C to quit)
 make flash FEATURES=bars          # test build: six colour bars only
 ```
@@ -231,9 +230,11 @@ push one more commit to `main`, wait for its release (`curl https://andrewpushki
 `make press BUTTON=green`: the log shows "release 99 is out … installing",
 the restart and "frogterm 99 woke by PowerOn".
 
-`make flash` checks `config.toml` with the device's rules first (a wrong
-value stops it). A device without settings (flashed with `NO_CONFIG=1`, or
-its settings broken) starts in settings mode on its own Wi-Fi.
+`make settings` resets the device and sends `config.toml` in the first
+seconds after the start (like `make press`); the log then shows "serial:
+settings stored" (or why they were refused) and the wake that uses them. A
+device without settings (a new one, or its settings broken) starts in
+settings mode on its own Wi-Fi.
 
 ## Using it
 

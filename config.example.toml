@@ -6,7 +6,8 @@
 # link, calendar links, Wi-Fi password). The emulator reads it when it runs and
 # its settings page (hold green 10 s) rewrites it, keeping these comments. The
 # device keeps its own copy, edited with the same page in its settings mode;
-# `make flash` copies this file into the device (replacing its settings).
+# `make settings` copies this file into the device (no flashing); `make flash`
+# leaves the device's settings as they are.
 # README.md, section "Where to get your real data", explains every value.
 
 # --- Photos -------------------------------------------------------------------

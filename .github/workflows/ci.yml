@@ -110,8 +110,6 @@ jobs:
             build/target
           key: firmware-${{ hashFiles('Dockerfile') }}-${{ hashFiles('firmware/Cargo.lock', 'firmware/sdkconfig.defaults') }}
           restore-keys: firmware-${{ hashFiles('Dockerfile') }}-
-      - name: Example config (the copy-config build checks it)
-        run: cp config.example.toml config.toml
       - name: Firmware fmt and clippy
         run: |
           docker run --rm --init -v "$PWD":/work -w /work -u "$(id -u):$(id -g)" -e HOME=/tmp \

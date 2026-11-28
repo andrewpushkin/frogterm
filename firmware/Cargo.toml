@@ -14,9 +14,6 @@ harness = false
 default = []
 # Show six colour bars instead of the normal update (panel bring-up).
 bars = []
-# The first wake after flashing copies config.toml (checked at build time)
-# into the device's settings (`make flash` turns it on).
-copy-config = []
 
 [dependencies]
 anyhow = "1"

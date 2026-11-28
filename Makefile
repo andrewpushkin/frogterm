@@ -33,7 +33,7 @@ IMAGE_ARGS   := --chip esp32s3 --flash-size 32mb --partition-table firmware/part
 USBIPD       ?= $(shell command -v usbipd.exe 2>/dev/null || echo "/mnt/c/Program Files/usbipd-win/usbipd.exe")
 USBIPD_BUSID ?=
 
-.PHONY: all firmware flash monitor press send log image tests emulator pc-check clean help
+.PHONY: all firmware flash settings monitor press send log image tests emulator pc-check clean help
 
 all: firmware
 
@@ -65,15 +65,16 @@ DOCKER_DEV = docker run --rm -i $(TTY) --init -v "$(CURDIR)":/work -w /work \
 	-u $(shell id -u):$(shell id -g) -e HOME=/tmp \
 	--device $$port --group-add $$(stat -c %g $$port) $(IMAGE)
 
-# Flashing copies $(CONFIG) into the device's settings (at its first wake;
-# the settings page edits them afterwards). NO_CONFIG=1 keeps the device's own.
-FLASH_FEATURES = $(strip $(if $(NO_CONFIG),,copy-config) $(FEATURES))
-
-flash: image
-	@[ -n "$(NO_CONFIG)" ] || [ -f "$(CONFIG)" ] || { echo "$(CONFIG) not found: cp config.example.toml config.toml and edit it (or NO_CONFIG=1 to keep the device's settings)"; exit 2; }
-	$(DOCKER) sh -c 'cd firmware && FT_VERSION="$(FT_VERSION)" FT_CONFIG="/work/$(CONFIG)" FT_FLASH_ID="$$(date +%s)" cargo build --release $(if $(FLASH_FEATURES),--features "$(FLASH_FEATURES)")'
+# Flashing writes the firmware only: the device keeps its settings (NVS).
+flash: firmware
 	@$(FIND_PORT); echo "flashing via $$port"; bl=$(BOOTLOADER); \
 	$(DOCKER_DEV) espflash flash $(IMAGE_ARGS) --bootloader "$$bl" --erase-parts otadata --port $$port $(ELF)
+
+# $(CONFIG) into the device's settings, over the serial port (no flashing):
+# the device checks it and keeps its own settings if it cannot run on it
+settings:
+	@[ -f "$(CONFIG)" ] || { echo "$(CONFIG) not found: cp config.example.toml config.toml and edit it"; exit 2; }
+	@$(FIND_PORT); $(DOCKER_DEV) python3 tools/console.py --port $$port settings "$(CONFIG)" $(if $(SECS),--secs $(SECS))
 
 monitor:
 	@$(FIND_PORT); $(DOCKER_DEV) espflash monitor --chip esp32s3 --port $$port --elf $(ELF)
@@ -116,7 +117,7 @@ clean:
 help:
 	@echo "make            build the firmware -> build/frogterm.bin (in Docker)"
 	@echo "make flash      flash the reTerminal [USBIPD_BUSID=<id>] [PORT=/dev/ttyACM0] [FEATURES=bars]"
-	@echo "                copies $(CONFIG) into the device's settings [NO_CONFIG=1: keep the device's]"
+	@echo "make settings   copy $(CONFIG) into the device's settings (serial port, no flashing)"
 	@echo "                hold green 10 s on the device: settings page on its Wi-Fi frogterm-setup"
 	@echo "make monitor    serial log of the reTerminal"
 	@echo "make press      BUTTON=green|next|previous|'hold green'|'hold next': reset + that button, then the log"

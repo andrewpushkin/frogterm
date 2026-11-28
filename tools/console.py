@@ -8,6 +8,8 @@ the log (runs in the Docker image, which has pyserial; see `make press`).
   console.py --port P send BUTTON [--secs N]  press BUTTON now (device awake);
                                              --when TEXT: once a log line has TEXT;
                                              BUTTON "a;b": a, then b a second later
+  console.py --port P settings FILE          reset the chip and send FILE as its
+                                             settings, then the log until it sleeps
   console.py --port P log [--secs N]           the log, no reset
 
 BUTTON: green, next, previous (right, left), "hold green", "hold next".
@@ -48,6 +50,22 @@ def lines(s, secs):
             yield line.decode("utf-8", "replace").rstrip("\r")
 
 
+def settings_lines(data):
+    """The file as the firmware takes it (core settings_upload::lines)."""
+    out = ["settings begin"]
+    out += ["settings data " + data[i:i + 48].hex() for i in range(0, len(data), 48)]
+    out.append(f"settings end {len(data)}")
+    return out
+
+
+def lines_until_sleep(s, secs, start):
+    for line in lines(s, secs):
+        show(line, start)
+        yield line
+        if "deep sleep for" in line:
+            return
+
+
 def show(line, start):
     print(f"[{time.time() - start:6.1f}] {line}", flush=True)
 
@@ -63,7 +81,7 @@ def follow(s, secs, start, until=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", required=True)
-    ap.add_argument("what", choices=["press", "send", "log"])
+    ap.add_argument("what", choices=["press", "send", "settings", "log"])
     ap.add_argument("button", nargs="?", default="")
     ap.add_argument("--secs", type=float, default=None)
     ap.add_argument("--when", default=None, help="send once a log line contains this")
@@ -77,6 +95,23 @@ def main():
         s.write((a.button + "\n").encode())
         show(f">>> {a.button}", start)
         follow(s, a.secs or 300, start, until="deep sleep for")
+    elif a.what == "settings":
+        text = open(a.button, encoding="utf-8").read()
+        reset(s)
+        if not follow(s, 15, start, until="serial: type a button"):
+            sys.exit("the device did not offer the serial window after the reset")
+        lines = settings_lines(text.encode())
+        for line in lines:
+            s.write((line + "\n").encode())
+            s.flush()
+            time.sleep(0.01)  # the device's buffer is small
+        show(f">>> {a.button}: {len(text.encode())} bytes in {len(lines)} lines", start)
+        stored = refused = False
+        for line in lines_until_sleep(s, a.secs or 300, start):
+            stored |= "serial: settings stored" in line
+            refused |= "settings refused" in line or "settings not stored" in line
+        if refused or not stored:
+            sys.exit("the settings were not stored (see the log above)")
     elif a.what == "send":
         if a.when and not follow(s, a.secs or 300, start, until=a.when):
             sys.exit(f"no log line with {a.when!r}")

@@ -23,6 +23,7 @@ pub mod portal;
 pub mod schedule;
 pub mod screen;
 pub mod settings_screen;
+pub mod settings_upload;
 pub mod sht4x;
 pub mod stock;
 pub mod text;

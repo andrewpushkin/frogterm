@@ -230,13 +230,13 @@ fn run_inner() -> Result<std::convert::Infallible> {
         deep_sleep(CRASH_PAUSE_SECS, schedule::arm_button(button_held()));
     }
     let mut wake = wake_cause();
-    // serial commands (testing); after a power-on (a reset), one typed at
-    // once is the button that woke the device
-    let typed = crate::serial::start(wake == Wake::PowerOn);
+    // the serial console; right after a power-on (a reset) a typed button is
+    // the one that woke the device, a typed settings file is stored
+    let typed = crate::serial::boot(crate::serial::start(wake == Wake::PowerOn));
     // a button acts on release; held 10 s, green or right opens settings mode
     let gesture = match wake {
         Wake::Button(p) => Some(crate::sleep::gesture_after_wake(p)),
-        Wake::PowerOn => crate::serial::first_command(typed),
+        Wake::PowerOn => typed.gesture,
         Wake::Timer => None,
     };
     if let (Wake::PowerOn, Some(Gesture::Press(p) | Gesture::Hold(p))) = (wake, gesture) {
@@ -247,6 +247,9 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let p = Peripherals::take()?;
     let sysloop = EspSystemEventLoop::take()?;
     let nvs_part = EspDefaultNvsPartition::take()?;
+    if let Some(text) = &typed.settings {
+        crate::settings::store_typed(&nvs_part, text);
+    }
     let (mut nvs, mut state, cfg) = Nvs::open(nvs_part.clone())?;
     if let Some(c) = &cfg {
         tz::set_zone(c.zone());

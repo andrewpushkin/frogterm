@@ -1,10 +1,10 @@
 //! The settings: the text of a `config.toml` in NVS (namespace `frogterm`,
 //! blob `config`), written by the settings page and read at every wake.
-//! Built with the `copy-config` feature (`make flash`), the first wake after
-//! flashing replaces them with the `config.toml` the firmware was built with.
+//! `make settings` sends a file over the serial port (`serial::boot`);
+//! flashing never touches them.
 
 use anyhow::{Context, Result};
-use esp_idf_svc::nvs::{EspNvs, NvsDefault};
+use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use frogterm_core::config::Config;
 
 const BLOB: &str = "config";
@@ -24,7 +24,6 @@ pub fn save_text(nvs: &EspNvs<NvsDefault>, text: &str) -> Result<()> {
 /// The stored settings if the device can run on them (the reason is logged
 /// otherwise; never the text, which holds secrets).
 pub fn load(nvs: &EspNvs<NvsDefault>) -> Option<Config> {
-    copy_flashed(nvs);
     let Some(text) = load_text(nvs) else {
         log::warn!("no settings stored");
         return None;
@@ -32,29 +31,18 @@ pub fn load(nvs: &EspNvs<NvsDefault>) -> Option<Config> {
     Config::usable(&text, true).map_err(|e| log::warn!("the stored settings cannot be used: {e:#}")).ok()
 }
 
-/// The settings flashed with this firmware, once per flash (the id of the
-/// flash is kept in NVS): afterwards the settings page edits them.
-#[cfg(feature = "copy-config")]
-fn copy_flashed(nvs: &EspNvs<NvsDefault>) {
-    const ID_KEY: &str = "config_flash";
-    const ID: &str = env!("FT_FLASH_ID");
-    let mut buf = [0u8; 32];
-    if nvs.get_str(ID_KEY, &mut buf).ok().flatten() == Some(ID) {
+/// A settings file typed on the serial port (`make settings`): stored if
+/// the device can run on it, else the stored settings stay.
+pub fn store_typed(part: &EspDefaultNvsPartition, text: &str) {
+    if let Err(e) = Config::usable(text, true) {
+        log::warn!("serial: settings refused: {e:#}; the stored ones stay");
         return;
     }
-    match save_text(nvs, include_str!(concat!(env!("OUT_DIR"), "/config.toml"))) {
-        Ok(()) => {
-            if let Err(e) = nvs.set_str(ID_KEY, ID) {
-                log::warn!("could not note the flashed settings as copied: {e}");
-            }
-            log::info!("settings copied from the flashed config.toml");
-        }
-        Err(e) => log::warn!("{e:#}"),
+    match EspNvs::new(part.clone(), "frogterm", true).context("open NVS").and_then(|nvs| save_text(&nvs, text)) {
+        Ok(()) => log::info!("serial: settings stored ({} bytes)", text.len()),
+        Err(e) => log::warn!("serial: settings not stored: {e:#}"),
     }
 }
-
-#[cfg(not(feature = "copy-config"))]
-fn copy_flashed(_: &EspNvs<NvsDefault>) {}
 
 /// Host part of a URL, for logs (links contain secrets).
 pub fn host(url: &str) -> &str {
