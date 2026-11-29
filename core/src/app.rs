@@ -621,7 +621,12 @@ fn update(
         }
         UpdatePlan::RefreshInfo | UpdatePlan::RefreshAll => {
             let all = plan == UpdatePlan::RefreshAll;
-            let o = dev.go_online(r.now, if all { cfg.photo_batch } else { 0 })?;
+            let slots = if all {
+                stock::to_replace(state.seen, state.stock_count, state.current, cfg.photo_batch, state.plain_stock)
+            } else {
+                Vec::new()
+            };
+            let o = dev.go_online(r.now, slots.len() as u8)?;
             let mut missing = o.missing;
             if o.forecast.is_none() {
                 missing.push("weather");
@@ -629,7 +634,7 @@ fn update(
             if o.events.is_none() {
                 missing.push("calendars");
             }
-            if all && o.batch.len() < usize::from(cfg.photo_batch) {
+            if o.batch.len() < slots.len() {
                 missing.push("photos");
             }
             if !missing.is_empty() {
@@ -638,32 +643,12 @@ fn update(
             state.sync_failed = !missing.is_empty();
             let info = fresh_info(o.now, o.forecast, o.events, stored_info);
             dev.save_info(&info);
-            (o.now, info, all.then_some(o.batch))
+            (o.now, info, all.then(|| slots.into_iter().zip(o.batch).collect::<Vec<_>>()))
         }
     };
 
     let photo = match batch {
-        Some(batch) => {
-            let mut saved = 0u8;
-            for (i, fb) in batch.iter().enumerate() {
-                match dev.save_screen(i as u8, fb) {
-                    Ok(()) => saved += 1,
-                    Err(e) => {
-                        log::warn!("could not store photo {i}: {e:#}");
-                        break;
-                    }
-                }
-            }
-            if saved > 0 {
-                log::info!("stored a new batch of {saved} photos");
-                state.stock_count = saved;
-                state.plain_stock = true;
-            } else if state.stock_count > 0 {
-                log::warn!("no new photos, showing the stored ones again");
-            }
-            state.seen = 0;
-            batch.into_iter().next().or_else(|| dev.load_screen(0)).map(|fb| (0, fb))
-        }
+        Some(batch) => store_new_photos(dev, state, cfg.photo_batch, batch),
         None => next_photo,
     };
     let (slot, photo) = photo.ok_or_else(|| anyhow!("no photo to show"))?;
@@ -675,6 +660,49 @@ fn update(
     state.seen = stock::mark(state.seen, slot);
     state.last_refresh = Some(now);
     Ok(now)
+}
+
+/// Stores the new photos of a sync in their slots (`stock::to_replace`):
+/// they count as not seen, the photos not shown yet stay. Returns the photo
+/// to show: the first new one, else one not seen yet, else the next stored.
+fn store_new_photos(dev: &mut impl Device, state: &mut State, batch_size: u8, batch: Vec<(u8, FrameBuffer)>) -> Option<(u8, FrameBuffer)> {
+    let mut count = if state.plain_stock { state.stock_count.min(batch_size) } else { 0 };
+    let mut saved = Vec::new();
+    for (slot, fb) in batch {
+        // the empty slots come last, in order: the stock stays 0..count
+        if slot > count {
+            break;
+        }
+        if let Err(e) = dev.save_screen(slot, &fb) {
+            log::warn!("could not store photo {slot}: {e:#}");
+            break;
+        }
+        count = count.max(slot + 1);
+        state.seen &= !stock::mark(0, slot);
+        saved.push((slot, fb));
+    }
+    if !state.plain_stock {
+        // photos lightened by an older firmware stay only if none came
+        if saved.is_empty() {
+            count = state.stock_count;
+        } else {
+            state.plain_stock = true;
+        }
+    }
+    state.stock_count = count;
+    log::info!("stored {} new photos, {} of {count} not seen yet", saved.len(), stock::unseen(state.seen, count));
+    if let Some(first) = saved.into_iter().next() {
+        return Some(first);
+    }
+    if count == 0 {
+        return None;
+    }
+    log::warn!("no new photos, showing a stored one");
+    let slot = stock::next_unseen(state.seen, count, state.current).unwrap_or_else(|| {
+        state.seen = 0;
+        (state.current + 1) % count
+    });
+    dev.load_screen(slot).map(|fb| (slot, fb))
 }
 
 /// Sleep until the next scheduled update (an hour if the time is unknown).
@@ -910,6 +938,10 @@ mod tests {
         }
     }
 
+    fn cfg_batch(photo_batch: u8) -> Config<'static> {
+        Config { photo_batch, ..cfg() }
+    }
+
     fn at(now: i64) -> Readings {
         Readings { now: Some(now), battery_mv: Some(4000), room_c: Some(22.0) }
     }
@@ -990,10 +1022,38 @@ mod tests {
         st.seen = stock::mark(0, 0);
         dev.next_batch = 10;
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), at(T0));
-        assert_eq!(dev.online_calls, vec![3], "fresh info and unseen photos, still a full sync");
-        assert_eq!(dev.shown, vec![Some(10)], "the first photo of the new batch");
+        assert_eq!(dev.online_calls, vec![1], "fresh info and unseen photos, still a sync: a new photo for the shown one");
+        assert_eq!(dev.shown, vec![Some(10)], "the new photo");
         assert_eq!(dev.info.as_ref().map(|i| i.fetched_at), Some(T0));
         assert_eq!(dev.beeps, Vec::<&str>::new(), "the update itself is silent, the final beep comes when the rest ends");
+    }
+
+    #[test]
+    fn a_sync_keeps_the_photos_not_shown_yet() {
+        let (mut dev, mut st) = stocked(5);
+        st.seen = [0, 2, 3].into_iter().fold(0, stock::mark);
+        st.current = 3;
+        dev.next_batch = 10;
+        run(&mut dev, &mut st, &cfg_batch(5), Wake::Button(Press::Update), at(T0));
+        assert_eq!(dev.online_calls, vec![3], "new photos only for the 3 shown ones");
+        let stored: Vec<_> = (0..5).map(|i| marker(&dev.screens[&i])).collect();
+        assert_eq!(stored, [Some(10), Some(1), Some(11), Some(12), Some(4)], "1 and 4 were not shown: kept");
+        assert_eq!(dev.shown, vec![Some(10)], "the first new photo");
+        assert_eq!((st.stock_count, st.current, st.seen), (5, 0, 1), "only the one on the panel is seen now");
+        assert!(!st.sync_failed);
+    }
+
+    #[test]
+    fn a_sync_fills_empty_slots_up_to_the_batch() {
+        let (mut dev, mut st) = stocked(2);
+        st.seen = stock::mark(0, 1);
+        st.current = 1;
+        dev.next_batch = 10;
+        run(&mut dev, &mut st, &cfg_batch(4), Wake::Button(Press::Update), at(T0));
+        assert_eq!(dev.online_calls, vec![3]);
+        let stored: Vec<_> = (0..4).map(|i| marker(&dev.screens[&i])).collect();
+        assert_eq!(stored, [Some(0), Some(10), Some(11), Some(12)]);
+        assert_eq!((st.stock_count, st.current), (4, 1));
     }
 
     #[test]
@@ -1255,12 +1315,26 @@ mod tests {
     #[test]
     fn fewer_photos_than_asked_for_count_as_a_partly_failed_sync() {
         let (mut dev, mut st) = stocked(3);
+        st.seen = (0..3).fold(0, stock::mark);
         dev.next_batch = 10;
         dev.photos_lost = 1;
         run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), at(T0));
         assert_eq!(dev.shown, vec![Some(10)]);
         assert_eq!(dev.no_wifi, vec![true]);
-        assert_eq!(st.stock_count, 2);
+        assert_eq!(marker(&dev.screens[&2]), Some(2), "the old photo stays in the slot that got none");
+        assert_eq!((st.stock_count, st.seen), (3, stock::mark(stock::mark(0, 0), 2)), "and still counts as seen");
+    }
+
+    #[test]
+    fn a_sync_without_new_photos_shows_one_not_seen_yet() {
+        let (mut dev, mut st) = stocked(3);
+        st.seen = stock::mark(0, 0);
+        dev.photos_lost = 1;
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), at(T0));
+        assert_eq!(dev.online_calls, vec![1]);
+        assert_eq!(dev.shown, vec![Some(1)]);
+        assert_eq!(dev.no_wifi, vec![true]);
+        assert_eq!((st.stock_count, st.current), (3, 1));
     }
 
     #[test]
@@ -1397,7 +1471,7 @@ mod tests {
         assert_eq!(dev.leds.last(), Some(&Led::On), "busy while the panel rests");
         assert_eq!(dev.saved.as_ref().map(|s| s.pending_sync), Some(true), "kept through deep sleep");
         run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0 + 180));
-        assert_eq!(dev.online_calls, vec![3], "then a full sync, as after a green press");
+        assert_eq!(dev.online_calls, vec![1], "then a full sync, as after a green press");
         assert_eq!(dev.shown.last(), Some(&Some(10)));
         assert!(!st.pending_sync, "once");
         assert_eq!(st.target, schedule::next_update(T0 + 180, &[(6, 0)]));
@@ -1432,7 +1506,7 @@ mod tests {
         st.seen = stock::mark(0, 0);
         show_settings(&mut dev, &mut st, AP_SSID, AP_ADDRESS, "112", Some(T0)).unwrap();
         leave_settings(&mut dev, &mut st, &cfg(), at(T0 + 600));
-        assert_eq!(dev.online_calls, vec![3]);
+        assert_eq!(dev.online_calls, vec![1]);
         assert!(!st.pending_sync);
     }
 }
