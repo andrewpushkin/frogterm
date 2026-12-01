@@ -58,10 +58,10 @@ calendars = [
 
 # --- Card spending ---------------------------------------------------------------
 
-# Optional: up to 4 logins (spend1_… to spend4_…) of card systems. A box
-# between the calendar and the weather shows, per name, the next debit of all
-# its cards, that without installments (tashlumim), and the 3 latest
-# purchases; the logins of one name are added up. Systems: "cal" (the login
+# Optional: up to 4 logins (spend1_… to spend4_…) of card systems, for one
+# or two people (names). Between the calendar and the weather a box per name
+# shows the next debit of all its cards, that without installments
+# (tashlumim), and the 3 latest purchases; the logins of one name are added up. Systems: "cal" (the login
 # of the cal-online.co.il website; no SMS code is needed). Like the Wi-Fi
 # password, they are kept only here and in the device.
 # spend1_name = "Me"
