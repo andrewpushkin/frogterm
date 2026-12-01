@@ -447,6 +447,22 @@ pub fn draw_low_battery(fb: &mut FrameBuffer) {
     pen.text(&mut t, &SMALL_FONT, text2, Point::new(tx, mid + 6), HorizontalAlignment::Left, Ink::Black);
 }
 
+/// Where the cards' spending goes: a line right over the events box (the
+/// weather tab is over the other box's right end).
+pub fn cards_rect() -> Rectangle {
+    const H: u32 = 20;
+    let e = events_rect();
+    Rectangle::new(Point::new(e.top_left.x - 2, e.top_left.y - H as i32 - 1), Size::new(WIDTH * 3 / 4, H))
+}
+
+/// The cards' spending (`cards::label`): a label without a box (black, white
+/// outline) in the events' font, which has ₪.
+pub fn draw_cards_line(fb: &mut FrameBuffer, text: &str) {
+    let r = cards_rect();
+    let mut t = fb.clipped(&r);
+    Pen { halo: true }.mixed(&mut t, text, Point::new(r.top_left.x + 2, r.top_left.y + 2), Ink::Black);
+}
+
 /// Width of `s` in the small labels' font (the counter, the update line).
 pub fn small_text_width(s: &str) -> i32 {
     text_width(&SMALL_FONT, s)

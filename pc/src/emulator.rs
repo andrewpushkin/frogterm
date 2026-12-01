@@ -17,6 +17,7 @@ use frogterm_core::app::{self, Device, Led, Online, Readings, State, Via, Wake};
 use frogterm_core::beep::{self, Tone};
 use frogterm_core::buttons::{Gesture, Press};
 use frogterm_core::calendar::{self, DayEvent, IcsScanner};
+use frogterm_core::cards::{self, Spend};
 use frogterm_core::date::Date;
 use frogterm_core::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
 use frogterm_core::info::Info;
@@ -351,6 +352,7 @@ impl Emulated {
             show_boxes: cfg.show_boxes,
             firmware: "",
             by_cable: false,
+            cards: cfg.cal_login().is_some(),
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c, charging: self.charging };
         f(self, &rules, readings)
@@ -553,17 +555,19 @@ impl Device for Emulated {
         log::info!("online: weather, calendars{}", if batch > 0 { format!(" and {batch} new photos") } else { String::new() });
         let today = tz::to_local(now).0;
         let cfg = self.settings_now()?;
+        let device_id = uuid(self.rng.gen());
         let (agent, cfg) = (&self.agent, &cfg);
-        let (forecast, events) = std::thread::scope(|s| {
+        let (forecast, events, spend) = std::thread::scope(|s| {
             let weather = s.spawn(|| fetch_weather(agent, cfg).map_err(|e| log::warn!("weather: {e:#}")).ok());
+            let spend = s.spawn(|| fetch_spend(agent, cfg, &device_id, today));
             let events = fetch_calendars(agent, cfg, today);
-            (weather.join().ok().flatten(), events)
+            (weather.join().ok().flatten(), events, spend.join().ok().flatten())
         });
         let (events, calendars_failed) = events;
         let screens = if batch > 0 { self.photo_batch(now as u64, batch)? } else { Vec::new() };
         // all calendars failing shows as `events: None`; some of them only here
         let missing = if calendars_failed > 0 && events.is_some() { vec!["a calendar"] } else { vec![] };
-        Ok(Online { now, forecast, events, batch: screens, missing })
+        Ok(Online { now, forecast, events, batch: screens, missing, spend })
     }
 }
 
@@ -720,6 +724,36 @@ fn read_calendar(agent: &ureq::Agent, url: &str, today: Date) -> Result<(Vec<Day
         scan_tomorrow.feed(&buf[..n]);
     }
     Ok((scan_today.finish(), scan_tomorrow.finish(), total))
+}
+
+/// The cards' spending, when a Cal login is set.
+fn fetch_spend(agent: &ureq::Agent, cfg: &Config, device_id: &str, today: Date) -> Option<Spend> {
+    let (user, password) = cfg.cal_login()?;
+    let t = Instant::now();
+    match cards::fetch(&mut net::CalHttp(agent), user, password, device_id, today) {
+        Ok(s) => {
+            let exact = |a: i64| format!("₪{}.{:02}", a / 100, a % 100);
+            log::info!(
+                "cards: last {} days {}, to pay {}, without installments {} ({:.1} s)",
+                cards::RECENT_DAYS,
+                exact(s.recent),
+                exact(s.period),
+                exact(s.without_installments()),
+                t.elapsed().as_secs_f32()
+            );
+            Some(s)
+        }
+        Err(e) => {
+            log::warn!("cards: {e:#}");
+            None
+        }
+    }
+}
+
+/// A random UUID (`8-4-4-4-12` hex) for Cal's login.
+fn uuid(n: u128) -> String {
+    let h = format!("{n:032x}");
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 fn fetch_weather(agent: &ureq::Agent, cfg: &Config) -> Result<Forecast> {

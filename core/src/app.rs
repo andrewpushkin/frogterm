@@ -8,6 +8,7 @@ use embedded_graphics::primitives::Rectangle;
 use crate::beep::{self, Tone};
 use crate::buttons::{self, Gesture, Press};
 use crate::calendar::{self, DayEvent};
+use crate::cards::{self, Spend};
 use crate::date::Date;
 use crate::dither::{dither_area, veil_inks};
 use crate::framebuf::FrameBuffer;
@@ -106,6 +107,8 @@ pub struct Config<'a> {
     pub firmware: &'a str,
     /// It was flashed by cable (not updated over Wi-Fi): no update line.
     pub by_cable: bool,
+    /// A Cal login is set: the cards' spending is fetched and drawn.
+    pub cards: bool,
 }
 
 /// How long the screen says that the firmware was updated.
@@ -197,6 +200,8 @@ pub struct Online {
     /// Parts that did not come although others did (e.g. one calendar of
     /// two), for the device to report what `forecast`/`events` cannot show.
     pub missing: Vec<&'static str>,
+    /// The credit cards' spending; `None` without a Cal login or when it failed.
+    pub spend: Option<Spend>,
 }
 
 /// The hardware: panel, buzzer, LED, flash storage, Wi-Fi.
@@ -722,6 +727,7 @@ fn update(
             } else {
                 Vec::new()
             };
+            let stored_spend = stored_info.as_ref().and_then(|i| i.spend);
             let o = dev.go_online(r.now, slots.len() as u8)?;
             let mut missing = o.missing;
             if o.forecast.is_none() {
@@ -733,11 +739,16 @@ fn update(
             if o.batch.len() < slots.len() {
                 missing.push("photos");
             }
+            if cfg.cards && o.spend.is_none() {
+                missing.push("cards");
+            }
             if !missing.is_empty() {
                 log::warn!("sync incomplete, missing: {}", missing.join(", "));
             }
             state.sync_failed = !missing.is_empty();
-            let info = fresh_info(o.now, o.forecast, o.events, stored_info);
+            let mut info = fresh_info(o.now, o.forecast, o.events, stored_info);
+            // a failed fetch keeps the spending fetched last
+            info.spend = o.spend.or(stored_spend);
             dev.save_info(&info);
             (o.now, info, all.then(|| slots.into_iter().zip(o.batch).collect::<Vec<_>>()))
         }
@@ -926,6 +937,9 @@ pub fn compose(
         },
         backdrop,
     );
+    if let Some(spend) = info.spend.filter(|_| cfg.cards) {
+        crate::layout::draw_cards_line(&mut fb, &cards::label(&spend));
+    }
     fb
 }
 
@@ -965,6 +979,8 @@ mod tests {
         missing: Vec<&'static str>,
         /// Marker of the first screen of the next batch.
         next_batch: u8,
+        /// What a sync brings of the cards' spending.
+        spend: Option<Spend>,
         saved: Option<State>,
         /// LED changes.
         leds: Vec<Led>,
@@ -1019,6 +1035,7 @@ mod tests {
                 events: Some((vec![], vec![])),
                 batch: (0..batch.saturating_sub(self.photos_lost)).map(|i| screen(first + i)).collect(),
                 missing: self.missing.clone(),
+                spend: self.spend,
             })
         }
     }
@@ -1049,6 +1066,7 @@ mod tests {
             show_boxes: true,
             firmware: "",
             by_cable: false,
+            cards: false,
         }
     }
 
@@ -1148,6 +1166,47 @@ mod tests {
         assert_eq!((st.current, st.seen), (1, stock::mark(0, 1)), "the new photo is not seen yet");
         assert_eq!(dev.info.as_ref().map(|i| i.fetched_at), Some(T0));
         assert_eq!(dev.beeps, Vec::<&str>::new(), "the update itself is silent, the final beep comes when the rest ends");
+    }
+
+    const SPEND: Spend = Spend { recent: 16_789, period: 1_234_567, installments: 123_456 };
+
+    fn cards_cfg() -> Config<'static> {
+        Config { cards: true, ..cfg() }
+    }
+
+    /// Anything drawn in the cards' line.
+    fn cards_line(fb: &FrameBuffer) -> bool {
+        let r = crate::layout::cards_rect();
+        (r.top_left.y..r.top_left.y + r.size.height as i32)
+            .any(|y| (r.top_left.x..r.top_left.x + r.size.width as i32).any(|x| fb.get(x as u32, y as u32) == Ink::Black))
+    }
+
+    #[test]
+    fn with_a_cal_login_a_sync_keeps_the_cards_spending_and_draws_it() {
+        let (mut dev, mut st) = stocked(3);
+        dev.spend = Some(SPEND);
+        run(&mut dev, &mut st, &cards_cfg(), Wake::Button(Press::Update), at(T0));
+        let info = dev.info.clone().unwrap();
+        assert_eq!(info.spend, Some(SPEND));
+        assert!(!st.sync_failed);
+        let draw = |cfg: &Config| compose(cfg, FrameBuffer::new(Ink::Green), &info, T0, at(T0), (1, 3), false, None);
+        assert!(cards_line(&draw(&cards_cfg())));
+        assert!(!cards_line(&draw(&cfg())), "no Cal login: not drawn");
+        assert!(!cards_line(&draw(&Config { show_boxes: false, ..cards_cfg() })), "the boxes off: not drawn");
+    }
+
+    #[test]
+    fn a_failed_cards_fetch_fails_the_sync_and_keeps_the_last_spending() {
+        let (mut dev, mut st) = stocked(3);
+        dev.info.as_mut().unwrap().spend = Some(SPEND);
+        run(&mut dev, &mut st, &cards_cfg(), Wake::Button(Press::Update), at(T0));
+        assert!(st.sync_failed);
+        assert_eq!(dev.no_wifi, vec![true]);
+        assert_eq!(dev.info.unwrap().spend, Some(SPEND));
+        // without a Cal login nothing is missing
+        let (mut dev, mut st) = stocked(3);
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), at(T0));
+        assert!(!st.sync_failed);
     }
 
     #[test]
