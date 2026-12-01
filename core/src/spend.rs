@@ -94,6 +94,34 @@ pub struct Account {
     pub spend: Option<Spend>,
 }
 
+/// The logins' results (name, its spending or `None` if it failed) as one
+/// account per name, in the order the names first come: a person's logins
+/// added up; one of them failing fails the person (a part would mislead).
+pub fn by_person(results: impl IntoIterator<Item = (String, Option<Spend>)>) -> Vec<Account> {
+    let mut out: Vec<(Account, bool)> = Vec::new();
+    for (name, spend) in results {
+        let i = match out.iter().position(|(a, _)| a.name == name) {
+            Some(i) => i,
+            None => {
+                out.push((Account { name, spend: None }, true));
+                out.len() - 1
+            }
+        };
+        let (account, ok) = &mut out[i];
+        match spend {
+            Some(s) if *ok => match &mut account.spend {
+                Some(total) => total.merge(s),
+                None => account.spend = Some(s),
+            },
+            _ => {
+                *ok = false;
+                account.spend = None;
+            }
+        }
+    }
+    out.into_iter().map(|(a, _)| a).collect()
+}
+
 fn newest_first(p: &mut Vec<Purchase>) {
     p.sort_by_key(|a| std::cmp::Reverse((a.date, a.minute)));
     p.truncate(LAST);
@@ -262,6 +290,16 @@ mod tests {
         assert_eq!((a.period, a.installments), (60_360 + 28_320 + 1_030 + 2_880 + 25_000 + 22_454 + 500, 25_000 + 22_454 + 100));
         let last: Vec<&str> = a.last.iter().map(|p| p.merchant.as_str()).collect();
         assert_eq!(last, ["Pending", "Other system", "E"]);
+    }
+
+    #[test]
+    fn logins_of_one_name_make_one_person_and_a_failed_one_fails_it() {
+        let s = |period| Some(Spend { period, ..Spend::default() });
+        let people = by_person([("A".into(), s(1)), ("B".into(), s(10)), ("A".into(), s(2)), ("C".into(), s(5)), ("C".into(), None)]);
+        let got: Vec<(&str, Option<i64>)> = people.iter().map(|a| (a.name.as_str(), a.spend.as_ref().map(|s| s.period))).collect();
+        assert_eq!(got, [("A", Some(3)), ("B", Some(10)), ("C", None)]);
+        let failed_first = by_person([("A".into(), None), ("A".into(), s(2))]);
+        assert_eq!(failed_first[0].spend, None);
     }
 
     #[test]

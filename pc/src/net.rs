@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use frogterm_core::album::{self, Photo};
-use frogterm_core::cards;
+use frogterm_core::spend;
 
 const USER_AGENT: &str = "frogterm/0.1";
 
@@ -29,15 +29,14 @@ pub fn get_text(agent: &ureq::Agent, url: &str) -> Result<String> {
     Ok(agent.get(url).call().map_err(http_err)?.into_string()?)
 }
 
-/// Cal's JSON calls (`cards::Http`) over the agent.
-pub struct CalHttp<'a>(pub &'a ureq::Agent);
+/// The spending systems' JSON calls (`spend::Http`) over the agent.
+pub struct JsonHttp<'a>(pub &'a ureq::Agent);
 
-impl cards::Http for CalHttp<'_> {
-    fn post_json(&mut self, url: &str, auth: Option<&str>, body: &str) -> Result<Vec<u8>> {
-        let mut req =
-            self.0.post(url).set("Content-Type", "application/json").set("X-Site-Id", cards::SITE_ID).set("Origin", cards::ORIGIN);
-        if let Some(auth) = auth {
-            req = req.set("Authorization", auth);
+impl spend::Http for JsonHttp<'_> {
+    fn post_json(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Vec<u8>> {
+        let mut req = self.0.post(url).set("Content-Type", "application/json");
+        for (name, value) in headers {
+            req = req.set(name, value);
         }
         let mut out = Vec::new();
         req.send_string(body).map_err(http_err)?.into_reader().read_to_end(&mut out)?;

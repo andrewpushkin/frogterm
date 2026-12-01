@@ -429,7 +429,7 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         by_cable: crate::ota::flashed_by_cable(),
         place: cfg.label(),
         panel_rest: true,
-        cards: false,
+        spend: false,
     })
 }
 
@@ -556,8 +556,8 @@ fn online(cfg: &Config, net: &mut Net, now: i64, batch: u8, stored_list: Option<
     let (events, calendars_failed) = events;
     // all calendars failing shows as `events: None`; some of them only here
     let missing = if calendars_failed > 0 && events.is_some() { vec!["a calendar"] } else { vec![] };
-    // the cards' spending is not fetched by the device yet
-    Ok(Online { now, forecast, events, batch, missing, spend: None })
+    // the card spending is not fetched by the device yet
+    Ok(Online { now, forecast, events, batch, missing, accounts: Vec::new() })
 }
 
 /// Cached list from flash, re-read from Google when missing or a week old.

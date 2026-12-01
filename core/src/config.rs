@@ -318,24 +318,23 @@ pub struct Config {
     /// The calendar and weather boxes over the photo (default on; a long
     /// press of left turns them on or off).
     pub show_boxes: bool,
-    /// Cal (cal-online.co.il) logins, user name and password both or
-    /// neither, and the names the cards' box shows (`cards`): one person's
-    /// and a second one's (`cal2_…`).
-    pub cal_name: Option<String>,
-    pub cal_username: Option<String>,
-    pub cal_password: Option<String>,
-    pub cal2_name: Option<String>,
-    pub cal2_username: Option<String>,
-    pub cal2_password: Option<String>,
+    /// Logins of card spending systems (`spend1_…` up to `spend4_…`): the
+    /// box between the calendar and the weather, a column per name.
+    pub spend_logins: Vec<SpendLogin>,
 }
 
-/// One Cal login of the settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CalLogin<'a> {
-    /// Shown in the cards' box.
-    pub name: &'a str,
-    pub user: &'a str,
-    pub password: &'a str,
+/// `spend1_…` up to `spend4_…` in the settings.
+pub const SPEND_SLOTS: usize = 4;
+
+/// One login of a spending system: `spendN_name`, `spendN_system` (e.g.
+/// "cal"), `spendN_user` and `spendN_password`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpendLogin {
+    /// Whose it is, shown in the box; the logins of one name are added up.
+    pub name: String,
+    pub system: crate::spend::System,
+    pub user: String,
+    pub password: String,
 }
 
 fn default_times() -> Vec<String> {
@@ -377,6 +376,23 @@ impl Config {
                 Some(_) => bail!("{key} must be a number (without quotes)"),
             }
         }
+        let mut spend_logins = Vec::new();
+        for n in 1..=SPEND_SLOTS {
+            let get = |k: &str| text(&format!("spend{n}_{k}")).map(|v| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+            let (name, system, user, password) = (get("name")?, get("system")?, get("user")?, get("password")?);
+            if system.is_none() && user.is_none() && password.is_none() {
+                continue;
+            }
+            let (Some(user), Some(password)) = (user, password) else {
+                bail!("set both spend{n}_user and spend{n}_password");
+            };
+            let systems: Vec<&str> = crate::spend::System::ALL.iter().map(|s| s.name()).collect();
+            let system = system
+                .as_deref()
+                .and_then(crate::spend::System::parse)
+                .with_context(|| format!("spend{n}_system must be one of: {}", systems.join(", ")))?;
+            spend_logins.push(SpendLogin { name: name.unwrap_or_else(|| "Cards".into()), system, user, password });
+        }
         let c = Config {
             album_url: text("album_url")?.context("album_url is missing")?,
             city: text("city")?.context("city is missing")?,
@@ -393,12 +409,7 @@ impl Config {
             timezone: text("timezone")?.unwrap_or_else(|| crate::tz::ISRAEL.to_string()),
             auto_update: boolean("auto_update")?.unwrap_or(true),
             show_boxes: boolean("show_boxes")?.unwrap_or(true),
-            cal_name: text("cal_name")?,
-            cal_username: text("cal_username")?,
-            cal_password: text("cal_password")?,
-            cal2_name: text("cal2_name")?,
-            cal2_username: text("cal2_username")?,
-            cal2_password: text("cal2_password")?,
+            spend_logins,
         };
         c.check()?;
         Ok(c)
@@ -446,12 +457,6 @@ impl Config {
         if c.latitude.is_some() != c.longitude.is_some() {
             bail!("set both latitude and longitude, or neither");
         }
-        let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
-        for (prefix, user, password) in [("cal", &c.cal_username, &c.cal_password), ("cal2", &c.cal2_username, &c.cal2_password)] {
-            if set(user) != set(password) {
-                bail!("set both {prefix}_username and {prefix}_password, or neither");
-            }
-        }
         Ok(())
     }
 
@@ -477,25 +482,6 @@ impl Config {
     }
 
     /// Fixed coordinates, if the config pins them.
-    /// The Cal logins that are set (none, one or two); a login without a
-    /// name is called "Cal" ("Cal 2").
-    pub fn cal_logins(&self) -> Vec<CalLogin<'_>> {
-        [
-            (&self.cal_name, &self.cal_username, &self.cal_password, "Cal"),
-            (&self.cal2_name, &self.cal2_username, &self.cal2_password, "Cal 2"),
-        ]
-        .into_iter()
-        .filter_map(|(name, user, password, default)| {
-            let (user, password) = (user.as_deref()?.trim(), password.as_deref()?);
-            (!user.is_empty() && !password.trim().is_empty()).then(|| CalLogin {
-                name: name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(default),
-                user,
-                password,
-            })
-        })
-        .collect()
-    }
-
     pub fn coordinates(&self) -> Option<(f64, f64)> {
         self.latitude.zip(self.longitude)
     }
@@ -645,32 +631,36 @@ mod tests {
     }
 
     #[test]
-    fn cal_logins_are_optional_and_need_both_values() {
+    fn spend_logins_are_optional_and_need_a_known_system_and_both_values() {
+        use crate::spend::System;
         let base = "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
-        assert_eq!(Config::parse(base).unwrap().cal_logins(), []);
-        let c = Config::parse(&format!("{base}cal_username = \"me\"\ncal_password = \"p:w d\"\n")).unwrap();
-        assert_eq!(c.cal_logins(), [CalLogin { name: "Cal", user: "me", password: "p:w d" }]);
-        assert!(Config::parse(&format!("{base}cal_username = \"me\"\n")).is_err());
-        assert!(Config::parse(&format!("{base}cal_username = \"me\"\ncal_password = \"\"\n")).is_err());
-        assert!(Config::parse(&format!("{base}cal2_password = \"x\"\n")).is_err());
-        assert_eq!(Config::parse(&format!("{base}cal_username = \"\"\ncal_password = \"\"\n")).unwrap().cal_logins(), []);
+        assert_eq!(Config::parse(base).unwrap().spend_logins, []);
+        let one = format!("{base}spend1_system = \"cal\"\nspend1_user = \"me\"\nspend1_password = \"p:w d\"\n");
+        let login = |name: &str, user: &str, password: &str| SpendLogin {
+            name: name.into(),
+            system: System::Cal,
+            user: user.into(),
+            password: password.into(),
+        };
+        assert_eq!(Config::parse(&one).unwrap().spend_logins, [login("Cards", "me", "p:w d")]);
+        assert!(Config::parse(&format!("{base}spend1_system = \"cal\"\nspend1_user = \"me\"\n")).is_err());
+        assert!(Config::parse(&format!("{base}spend2_password = \"x\"\n")).is_err());
+        let unknown = Config::parse(&one.replace("\"cal\"", "\"visa\"")).unwrap_err();
+        assert!(format!("{unknown:#}").contains("spend1_system must be one of: cal"), "{unknown:#}");
+        assert!(Config::parse(&one.replace("spend1_system = \"cal\"\n", "")).is_err(), "the system is needed");
+        let empty = format!("{base}spend1_name = \"\"\nspend1_user = \"\"\nspend1_password = \"\"\n");
+        assert_eq!(Config::parse(&empty).unwrap().spend_logins, []);
     }
 
     #[test]
-    fn two_cal_logins_with_their_names() {
+    fn spend_logins_keep_their_order_and_names() {
         let base = "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
-        let text = format!(
-            "{base}cal_name = \"Dana\"\ncal_username = \"a\"\ncal_password = \"1\"\n\
-             cal2_name = \"Avi\"\ncal2_username = \"v\"\ncal2_password = \"2\"\n"
-        );
-        let c = Config::parse(&text).unwrap();
-        assert_eq!(
-            c.cal_logins(),
-            [CalLogin { name: "Dana", user: "a", password: "1" }, CalLogin { name: "Avi", user: "v", password: "2" }]
-        );
-        // only the second one: it is the only one
-        let c = Config::parse(&format!("{base}cal2_username = \"v\"\ncal2_password = \"2\"\n")).unwrap();
-        assert_eq!(c.cal_logins(), [CalLogin { name: "Cal 2", user: "v", password: "2" }]);
+        let slot = |n: usize, name: &str| {
+            format!("spend{n}_name = \"{name}\"\nspend{n}_system = \"cal\"\nspend{n}_user = \"u{n}\"\nspend{n}_password = \"p{n}\"\n")
+        };
+        let c = Config::parse(&format!("{base}{}{}{}", slot(4, "Dana"), slot(1, "Avi"), slot(2, "Dana"))).unwrap();
+        let names: Vec<(&str, &str)> = c.spend_logins.iter().map(|l| (l.name.as_str(), l.user.as_str())).collect();
+        assert_eq!(names, [("Avi", "u1"), ("Dana", "u2"), ("Dana", "u4")]);
     }
 
     #[test]

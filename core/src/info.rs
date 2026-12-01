@@ -1,9 +1,9 @@
-//! Weather, today's events and the cards' spending as last fetched, kept between wakes so an
+//! Weather, today's events and the card spending as last fetched, kept between wakes so an
 //! update within the refresh time needs no Wi-Fi.
 
 use crate::calendar::DayEvent;
-use crate::cards::Spend;
 use crate::date::Date;
+use crate::spend::{Account, Purchase, Spend};
 use crate::weather::{Forecast, HourSlot, Icon};
 
 /// Bump when the format gains fields, so data from older firmware is fetched again.
@@ -42,14 +42,14 @@ pub struct Info {
     pub events: Option<Vec<DayEvent>>,
     /// All events of the day after `date`.
     pub tomorrow: Option<Vec<DayEvent>>,
-    /// The credit cards' spending (`None`: no Cal login, or never fetched).
-    pub spend: Option<Spend>,
+    /// The card spending, one account per person (empty: no logins).
+    pub accounts: Vec<Account>,
 }
 
 impl Info {
     /// Nothing known yet (local date `date`).
     pub fn empty(date: Date) -> Info {
-        Info { fetched_at: 0, date, forecast: None, events: None, tomorrow: None, spend: None }
+        Info { fetched_at: 0, date, forecast: None, events: None, tomorrow: None, accounts: Vec::new() }
     }
 
     /// Stored (today's, tomorrow's) events as seen on local date `today`: after
@@ -102,8 +102,19 @@ impl Info {
                 }
             }
         }
-        if let Some(sp) = &self.spend {
-            s.push_str(&format!("spend {} {} {}\n", sp.recent, sp.period, sp.installments));
+        for a in &self.accounts {
+            let name = a.name.replace('\n', " ");
+            match &a.spend {
+                None => s.push_str(&format!("person none {name}\n")),
+                Some(sp) => {
+                    s.push_str(&format!("person {} {} {name}\n", sp.period, sp.installments));
+                    for p in &sp.last {
+                        let d = p.date;
+                        let merchant = p.merchant.replace('\n', " ");
+                        s.push_str(&format!("b {:04}-{:02}-{:02} {} {} {merchant}\n", d.year, d.month, d.day, p.minute, p.amount));
+                    }
+                }
+            }
         }
         s
     }
@@ -119,7 +130,7 @@ impl Info {
         let mut forecast = None;
         let mut events = None;
         let mut tomorrow = None;
-        let mut spend = None;
+        let mut accounts: Vec<Account> = Vec::new();
         for line in lines {
             let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
             match tag {
@@ -167,14 +178,30 @@ impl Info {
                     let list = if tag == "e" { &mut events } else { &mut tomorrow };
                     list.as_mut()?.push(DayEvent { start, end, title });
                 }
-                "spend" => {
-                    let mut f = rest.split(' ').map(str::parse);
-                    spend = Some(Spend { recent: f.next()?.ok()?, period: f.next()?.ok()?, installments: f.next()?.ok()? });
+                "person" => {
+                    let account = match rest.strip_prefix("none ") {
+                        Some(name) => Account { name: name.to_string(), spend: None },
+                        None => {
+                            let mut f = rest.splitn(3, ' ');
+                            let (period, installments) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+                            Account { name: f.next()?.to_string(), spend: Some(Spend { period, installments, last: Vec::new() }) }
+                        }
+                    };
+                    accounts.push(account);
+                }
+                "b" => {
+                    let mut f = rest.splitn(4, ' ');
+                    let ds = f.next()?;
+                    let date =
+                        Date { year: ds.get(0..4)?.parse().ok()?, month: ds.get(5..7)?.parse().ok()?, day: ds.get(8..10)?.parse().ok()? };
+                    let (minute, amount) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+                    let merchant = f.next().unwrap_or("").to_string();
+                    accounts.last_mut()?.spend.as_mut()?.last.push(Purchase { date, minute, amount, merchant });
                 }
                 _ => {}
             }
         }
-        Some(Info { fetched_at, date, forecast, events, tomorrow, spend })
+        Some(Info { fetched_at, date, forecast, events, tomorrow, accounts })
     }
 }
 
@@ -215,7 +242,31 @@ mod tests {
                 DayEvent { start: Some((22, 0)), end: None, title: "Night".into() },
             ]),
             tomorrow: Some(vec![DayEvent { start: Some((8, 15)), end: Some((9, 0)), title: "Собрание".into() }]),
-            spend: Some(Spend { recent: 16_789, period: 1_234_567, installments: 123_456 }),
+            accounts: vec![
+                Account {
+                    name: "Dana Cohen".into(),
+                    spend: Some(Spend {
+                        period: 1_234_567,
+                        installments: 123_456,
+                        last: vec![
+                            Purchase {
+                                date: Date { year: 2026, month: 12, day: 1 },
+                                minute: 954,
+                                amount: 10_000,
+                                merchant: "BIT >corner shop".into(),
+                            },
+                            Purchase {
+                                date: Date { year: 2026, month: 11, day: 30 },
+                                minute: 0,
+                                amount: -5,
+                                merchant: "מאפייה דוגמה".into(),
+                            },
+                        ],
+                    }),
+                },
+                Account { name: "Avi".into(), spend: None },
+                Account { name: "Nothing yet".into(), spend: Some(Spend::default()) },
+            ],
         }
     }
 
@@ -226,7 +277,7 @@ mod tests {
 
     #[test]
     fn missing_weather_and_calendar_round_trip() {
-        let i = Info { forecast: None, events: None, tomorrow: None, spend: None, ..info() };
+        let i = Info { forecast: None, events: None, tomorrow: None, accounts: Vec::new(), ..info() };
         assert_eq!(Info::from_text(&i.to_text()), Some(i.clone()));
         let empty_day = Info { events: Some(vec![]), tomorrow: Some(vec![]), ..info() };
         assert_eq!(Info::from_text(&empty_day.to_text()), Some(empty_day.clone()));

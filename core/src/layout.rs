@@ -1,14 +1,14 @@
-//! The two boxes drawn over the photo: today's events (left) and weather (right).
-//! Mirrored, same size, along the bottom edge; together they cover < 20 % of
-//! the screen (owner's limit).
+//! The boxes drawn over the photo, in a row along the bottom edge: today's
+//! events (left), the card spending (middle, when a login is set) and the
+//! weather (right); together they cover < 20 % of the screen (owner's limit).
 //!
 //! ```text
-//! ┌──────────────────────────────┐ ┌──────────────────────────────┐
-//! │Wed 25 Nov  Tel Aviv 06:00 │ │ 06   07   08   09   10   11  │
-//! │08:00  Иврит / Язык (שפה)     │ │ ☼    ☼    ☁    ☁    ☂    ☂   │
-//! │08:45  Математика (חשבון)     │ │ 14°  16°  18°  19°  18°  17° │
-//! │13:00  Акробатика    +5 more  │ │ 0%   0%   10%  20%  60%  70% │
-//! └──────────────────────────────┘ └──────────────────────────────┘
+//! ┌─────────────────────────┐ ┌───────────────────────┐ ┌─────────────┐
+//! │Wed 25 Nov 06:00 ▲06:21 ⌂22°│ │Dana ₪12,346│Avi  ₪2,310│ │ 06   08   12 │
+//! │08:00  Иврит / Язык (שפה)│ │w/o inst ₪11,111│w/o  ₪2,310│ │ ☼    ☁    ☂  │
+//! │08:45  Математика (חשבון)│ │ ₪100 Bit    │  ₪45 Super │ │ 14°  18°  17°│
+//! │13:00  Акробатика +5 more│ │  ₪29 Pharm  │ ₪120 Fuel  │ │ 0%  10%  70% │
+//! └─────────────────────────┘ └───────────────────────┘ └─────────────┘
 //! ```
 
 use embedded_graphics::prelude::*;
@@ -20,6 +20,7 @@ use u8g2_fonts::FontRenderer;
 use crate::calendar::DayEvent;
 use crate::date::Date;
 use crate::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
+use crate::spend::{shekels, Account};
 use crate::text::{draw_mixed, mixed_width};
 use crate::weather::{HourSlot, Icon};
 
@@ -28,11 +29,11 @@ pub const ICON_SIZE: u32 = 28;
 /// Event lines under the header; with more events the last line says "+N more".
 pub const EVENT_ROWS: usize = 4;
 
-/// The boxes along the bottom edge, left to right: events, cards, weather.
+/// The boxes along the bottom edge, left to right: events, spending, weather.
 pub const EVENTS_W: u32 = 320;
 pub const WEATHER_W: u32 = 180;
-/// The cards' box takes the rest of the width, in the middle.
-pub const CARDS_W: u32 = WIDTH - 2 * MARGIN - EVENTS_W - WEATHER_W - 2 * BOX_GAP;
+/// The spending box takes the rest of the width, in the middle.
+pub const SPEND_W: u32 = WIDTH - 2 * MARGIN - EVENTS_W - WEATHER_W - 2 * BOX_GAP;
 pub const BOX_H: u32 = 96;
 /// Between two boxes.
 const BOX_GAP: u32 = 6;
@@ -140,9 +141,9 @@ pub fn events_rect() -> Rectangle {
 }
 
 /// Bottom-middle box, between the other two.
-pub fn cards_rect() -> Rectangle {
+pub fn spend_rect() -> Rectangle {
     let e = events_rect();
-    Rectangle::new(Point::new(e.top_left.x + (EVENTS_W + BOX_GAP) as i32, e.top_left.y), Size::new(CARDS_W, BOX_H))
+    Rectangle::new(Point::new(e.top_left.x + (EVENTS_W + BOX_GAP) as i32, e.top_left.y), Size::new(SPEND_W, BOX_H))
 }
 
 /// Bottom-right box.
@@ -461,20 +462,59 @@ pub fn draw_low_battery(fb: &mut FrameBuffer) {
     pen.text(&mut t, &SMALL_FONT, text2, Point::new(tx, mid + 6), HorizontalAlignment::Left, Ink::Black);
 }
 
-/// Where the cards' spending goes: a line right over the events box (the
-/// weather tab is over the other box's right end).
-pub fn cards_line_rect() -> Rectangle {
-    const H: u32 = 20;
-    let e = events_rect();
-    Rectangle::new(Point::new(e.top_left.x - 2, e.top_left.y - H as i32 - 1), Size::new(WIDTH * 3 / 4, H))
-}
+/// Between two people's columns in the spending box.
+const PERSON_GAP: i32 = 10;
 
-/// The cards' spending (`cards::label`): a label without a box (black, white
-/// outline) in the events' font, which has ₪.
-pub fn draw_cards_line(fb: &mut FrameBuffer, text: &str) {
-    let r = cards_line_rect();
-    let mut t = fb.clipped(&r);
-    Pen { halo: true }.mixed(&mut t, text, Point::new(r.top_left.x + 2, r.top_left.y + 2), Ink::Black);
+/// The spending box: a column per person (`Account`) with the name and the
+/// next debit, the debit without installments, and the latest purchases
+/// (amount, merchant). Amounts are in the events' font, which has ₪.
+pub fn draw_spend_box(fb: &mut FrameBuffer, accounts: &[Account], backdrop: Backdrop) {
+    let pen = Pen::new(backdrop);
+    let r = spend_rect();
+    let o = r.top_left;
+    let mut t = frame(fb, &r, backdrop);
+    let at = |x: i32, y: i32| o + Point::new(x, y);
+    let line = PrimitiveStyle::with_stroke(Ink::Black, 1);
+    let _ = Line::new(at(PAD, RULE_Y), at(r.size.width as i32 - PAD, RULE_Y)).into_styled(line).draw(&mut t);
+    if accounts.is_empty() {
+        pen.text(&mut t, &TITLE_FONT, "spending unavailable", at(PAD, ROW_Y + 8), HorizontalAlignment::Left, Ink::Black);
+        return;
+    }
+    let n = accounts.len() as i32;
+    let col_w = (r.size.width as i32 - 2 * PAD - (n - 1) * PERSON_GAP) / n;
+    // texts clipped to their place in the column
+    let cell = |x: i32, y: i32, w: i32| Rectangle::new(at(x - 1, y - 1), Size::new(w.max(0) as u32 + 2, ROW_H as u32 + 2));
+    for (i, a) in accounts.iter().enumerate() {
+        let x = PAD + i as i32 * (col_w + PERSON_GAP);
+        let right = x + col_w;
+        if i > 0 {
+            let sep = x - PERSON_GAP / 2;
+            let _ = Line::new(at(sep, 4), at(sep, BOX_H as i32 - 5)).into_styled(line).draw(&mut t);
+        }
+        let Some(s) = &a.spend else {
+            pen.mixed(&mut t.clipped(&cell(x, HEADER_Y, col_w)), &a.name, at(x, HEADER_Y + 1), Ink::Blue);
+            pen.text(&mut t, &SMALL_FONT, "unavailable", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
+            continue;
+        };
+        // the name, and the next debit at the right
+        let total = shekels(s.period);
+        let total_w = mixed_width(&total);
+        pen.mixed(&mut t, &total, at(right - total_w, HEADER_Y + 1), Ink::Black);
+        pen.mixed(&mut t.clipped(&cell(x, HEADER_Y, col_w - total_w - 6)), &a.name, at(x, HEADER_Y + 1), Ink::Blue);
+        // the debit without installments
+        let rest = shekels(s.without_installments());
+        pen.text(&mut t, &SMALL_FONT, "w/o inst.", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
+        pen.mixed(&mut t, &rest, at(right - mixed_width(&rest), ROW_Y + 1), Ink::Black);
+        // the latest purchases: amounts right-aligned in their column, the merchant after
+        let amounts: Vec<String> = s.last.iter().map(|p| shekels(p.amount)).collect();
+        let amount_w = amounts.iter().map(|a| mixed_width(a)).max().unwrap_or(0);
+        for (k, (p, amount)) in s.last.iter().zip(&amounts).enumerate() {
+            let y = ROW_Y + ROW_H * (k as i32 + 1);
+            pen.mixed(&mut t, amount, at(x + amount_w - mixed_width(amount), y + 1), Ink::Black);
+            let mx = x + amount_w + 6;
+            pen.mixed(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(mx, y + 1), Ink::Black);
+        }
+    }
 }
 
 /// Width of `s` in the small labels' font (the counter, the update line).
@@ -914,7 +954,7 @@ mod tests {
 
     #[test]
     fn three_boxes_in_a_row_cover_at_most_20_percent() {
-        let (e, c, w) = (events_rect(), cards_rect(), weather_rect());
+        let (e, c, w) = (events_rect(), spend_rect(), weather_rect());
         for r in [c, w] {
             assert_eq!((r.top_left.y, r.size.height), (e.top_left.y, e.size.height), "one row, one height");
         }
@@ -931,6 +971,38 @@ mod tests {
         let covered =
             [e, c, w].iter().map(|r| r.size.width * r.size.height).sum::<u32>() + tab.size.width * (tab.size.height - TAB_OVERLAP as u32);
         assert!(covered * 5 <= WIDTH * HEIGHT, "boxes cover {covered} px, more than 20 %");
+    }
+
+    fn spending(people: &[Account]) -> FrameBuffer {
+        let mut fb = FrameBuffer::new(Ink::Green);
+        draw_spend_box(&mut fb, people, Backdrop::Solid);
+        fb
+    }
+
+    fn person(name: &str, last: &[(i64, &str)]) -> Account {
+        let date = Date { year: 2026, month: 12, day: 1 };
+        let last = last.iter().map(|&(amount, m)| crate::spend::Purchase { date, minute: 0, amount, merchant: m.into() }).collect();
+        Account { name: name.into(), spend: Some(crate::spend::Spend { period: 1_234_567, installments: 123_456, last }) }
+    }
+
+    #[test]
+    fn spend_box_stays_inside_and_shows_each_person() {
+        let r = spend_rect();
+        let dana = person("Dana", &[(10_000, "BIT >corner shop"), (2_880, "מאפייה דוגמה"), (505, "קפה 6 דוגמה בע\"מ")]);
+        let avi = person("Avi", &[(4_500, "Supermarket with a very long name indeed")]);
+        let one = spending(std::slice::from_ref(&dana));
+        untouched_outside(&one, &r);
+        let (x, y) = (r.top_left.x as u32, r.top_left.y as u32);
+        assert_eq!(one.get(x + 3, y + 3), Ink::White, "solid background");
+        assert!(ink_in_body(&one, &r, 26));
+        let two = spending(&[dana.clone(), avi]);
+        untouched_outside(&two, &r);
+        assert_ne!(one.as_bytes(), two.as_bytes(), "a second column");
+        let blue = |fb: &FrameBuffer| (0..r.size.height).any(|dy| (0..r.size.width).any(|dx| fb.get(x + dx, y + dy) == Ink::Blue));
+        assert!(blue(&two), "names in blue");
+        // never fetched, or no logins at all: still a message
+        assert!(ink_in_body(&spending(&[Account { name: "Avi".into(), spend: None }]), &r, 26));
+        assert!(ink_in_body(&spending(&[]), &r, 26));
     }
 
     #[test]

@@ -17,12 +17,13 @@ use frogterm_core::app::{self, Device, Led, Online, Readings, State, Via, Wake};
 use frogterm_core::beep::{self, Tone};
 use frogterm_core::buttons::{Gesture, Press};
 use frogterm_core::calendar::{self, DayEvent, IcsScanner};
-use frogterm_core::cards::{self, Spend};
+use frogterm_core::config::SpendLogin;
 use frogterm_core::date::Date;
 use frogterm_core::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
 use frogterm_core::info::Info;
 use frogterm_core::photo_list::PhotoList;
 use frogterm_core::screen::{self, Slot};
+use frogterm_core::spend::{self, Login, Spend};
 use frogterm_core::weather::{self, Forecast};
 use frogterm_core::{battery, tz};
 use rand::rngs::StdRng;
@@ -352,7 +353,7 @@ impl Emulated {
             show_boxes: cfg.show_boxes,
             firmware: "",
             by_cable: false,
-            cards: !cfg.cal_logins().is_empty(),
+            spend: !cfg.spend_logins.is_empty(),
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c, charging: self.charging };
         f(self, &rules, readings)
@@ -555,19 +556,25 @@ impl Device for Emulated {
         log::info!("online: weather, calendars{}", if batch > 0 { format!(" and {batch} new photos") } else { String::new() });
         let today = tz::to_local(now).0;
         let cfg = self.settings_now()?;
-        let device_id = uuid(self.rng.gen());
+        let device_ids: Vec<String> = cfg.spend_logins.iter().map(|_| uuid(self.rng.gen())).collect();
         let (agent, cfg) = (&self.agent, &cfg);
-        let (forecast, events, spend) = std::thread::scope(|s| {
+        let (forecast, events, accounts) = std::thread::scope(|s| {
             let weather = s.spawn(|| fetch_weather(agent, cfg).map_err(|e| log::warn!("weather: {e:#}")).ok());
-            let spend = s.spawn(|| fetch_spend(agent, cfg, &device_id, today));
+            let logins: Vec<_> = cfg
+                .spend_logins
+                .iter()
+                .zip(&device_ids)
+                .map(|(l, id)| s.spawn(move || (l.name.clone(), fetch_spend(agent, l, id, today))))
+                .collect();
             let events = fetch_calendars(agent, cfg, today);
-            (weather.join().ok().flatten(), events, spend.join().ok().flatten())
+            let accounts = spend::by_person(logins.into_iter().filter_map(|h| h.join().ok()));
+            (weather.join().ok().flatten(), events, accounts)
         });
         let (events, calendars_failed) = events;
         let screens = if batch > 0 { self.photo_batch(now as u64, batch)? } else { Vec::new() };
         // all calendars failing shows as `events: None`; some of them only here
         let missing = if calendars_failed > 0 && events.is_some() { vec!["a calendar"] } else { vec![] };
-        Ok(Online { now, forecast, events, batch: screens, missing, spend })
+        Ok(Online { now, forecast, events, batch: screens, missing, accounts })
     }
 }
 
@@ -726,31 +733,34 @@ fn read_calendar(agent: &ureq::Agent, url: &str, today: Date) -> Result<(Vec<Day
     Ok((scan_today.finish(), scan_tomorrow.finish(), total))
 }
 
-/// The cards' spending, when a Cal login is set.
-fn fetch_spend(agent: &ureq::Agent, cfg: &Config, device_id: &str, today: Date) -> Option<Spend> {
-    let frogterm_core::config::CalLogin { user, password, .. } = cfg.cal_logins().into_iter().next()?;
+/// One login's spending; `None` if it failed.
+fn fetch_spend(agent: &ureq::Agent, login: &SpendLogin, device_id: &str, today: Date) -> Option<Spend> {
     let t = Instant::now();
-    match cards::fetch(&mut net::CalHttp(agent), user, password, device_id, today) {
-        Ok(s) => {
-            let exact = |a: i64| format!("₪{}.{:02}", a / 100, a % 100);
+    let who = format!("{} ({})", login.name, login.system.name());
+    let l = Login { user: &login.user, password: &login.password, device_id };
+    match login.system.fetch(&mut net::JsonHttp(agent), &l, today) {
+        Ok(st) => {
+            let s = spend::summarize(&st, today);
+            let exact = |a: i64| format!("{}₪{}.{:02}", if a < 0 { "-" } else { "" }, a.abs() / 100, a.abs() % 100);
+            let last: Vec<String> = s.last.iter().map(|p| format!("{} {}", exact(p.amount), p.merchant)).collect();
             log::info!(
-                "cards: last {} days {}, to pay {}, without installments {} ({:.1} s)",
-                cards::RECENT_DAYS,
-                exact(s.recent),
+                "spending {who}: {} cards, to pay {}, without installments {}, latest: {} ({:.1} s)",
+                st.cards,
                 exact(s.period),
                 exact(s.without_installments()),
+                last.join(" | "),
                 t.elapsed().as_secs_f32()
             );
             Some(s)
         }
         Err(e) => {
-            log::warn!("cards: {e:#}");
+            log::warn!("spending {who}: {e:#}");
             None
         }
     }
 }
 
-/// A random UUID (`8-4-4-4-12` hex) for Cal's login.
+/// A random UUID (`8-4-4-4-12` hex), for logins that want a device id.
 fn uuid(n: u128) -> String {
     let h = format!("{n:032x}");
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
