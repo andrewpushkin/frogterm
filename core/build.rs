@@ -10,7 +10,7 @@ const FONT: &str = "fonts/Rubik-wght.ttf";
 /// SemiBold: the lightest weight whose stems stay 2 px wide at this size.
 const WEIGHT: f32 = 600.0;
 /// Line height in pixels (ascent + descent).
-const SIZE_PX: f32 = 15.0;
+const SIZE_PX: f32 = 18.0;
 
 /// Latin, Latin-1, Cyrillic (Russian, Ukrainian), Hebrew and common punctuation.
 fn chars() -> impl Iterator<Item = char> {
@@ -52,7 +52,8 @@ fn main() {
     }
 
     let out = format!(
-        "/// Sorted by `ch`.\npub static GLYPHS: &[Glyph] = &[\n{glyphs}];\n\
+        "/// Pixels from the line top to the baseline.\npub const ASCENT: i32 = {ascent};\n\
+         /// Sorted by `ch`.\npub static GLYPHS: &[Glyph] = &[\n{glyphs}];\n\
          pub static BITS: &[u8] = &{bits:?};\n"
     );
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("font.rs");

@@ -23,7 +23,7 @@ use crate::calendar::DayEvent;
 use crate::date::Date;
 use crate::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
 use crate::spend::{shekels, Spend};
-use crate::text::{draw_mixed, is_rtl, mixed_width};
+use crate::text::{draw_mixed, is_rtl, mixed_width, ASCENT};
 use crate::weather::{HourSlot, Icon};
 
 /// Icons are drawn inside an `ICON_SIZE`×`ICON_SIZE` square.
@@ -34,8 +34,8 @@ pub const EVENT_ROWS: usize = 4;
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
 pub const EVENTS_W: u32 = 218;
-pub const SPEND_W: u32 = 191;
-pub const WEATHER_W: u32 = 166;
+pub const SPEND_W: u32 = 189;
+pub const WEATHER_W: u32 = 170;
 pub const SPEND_BOXES: usize = 2;
 pub const BOX_H: u32 = 96;
 /// Between two boxes.
@@ -74,18 +74,21 @@ static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf
 // weather box rows (tops, relative to the box)
 /// Three columns (`weather::OFFSETS`) across the box.
 const COL_W: i32 = 44;
-/// The Now column, wider: "Now 21:30" (the sync) over outdoor / room
-/// temperature, e.g. "16/22".
-const NOW_W: i32 = 74;
+/// The first column, wider: the time of the sync over outdoor / room
+/// temperature, e.g. "16/22°".
+const NOW_W: i32 = 78;
 const HOUR_Y: i32 = 5;
 const ICON_CY: i32 = 34;
 const TEMP_Y: i32 = 50;
 const RAIN_Y: i32 = 75;
 // events box rows
-const HEADER_Y: i32 = 5;
-const RULE_Y: i32 = 22;
-const ROW_Y: i32 = 26;
-const ROW_H: i32 = 17;
+/// The baseline of the header's texts (date, names, amounts, sun times).
+const HEADER_BASE: i32 = 16;
+const RULE_Y: i32 = 20;
+/// The rows: big text (the events' font, `ASCENT` to its baseline) set
+/// close, the line's height apart.
+const ROW_Y: i32 = 22;
+const ROW_H: i32 = 18;
 
 /// From this UV index on (WHO: "high") the UV is shown when it does not rain.
 pub const UV_HIGH: f32 = 6.0;
@@ -203,6 +206,30 @@ impl Pen {
         let _ = font.render_aligned(s, pos, VerticalPosition::Top, align, FontColor::Transparent(ink), t);
     }
 
+    /// `text` with `pos` on the text's baseline (lines up fonts of different sizes).
+    fn text_on<D: DrawTarget<Color = Ink>>(
+        self,
+        t: &mut D,
+        font: &FontRenderer,
+        s: &str,
+        pos: Point,
+        align: HorizontalAlignment,
+        ink: Ink,
+    ) {
+        if self.halo {
+            for (dx, dy) in OUTLINE {
+                let at = pos + Point::new(dx, dy);
+                let _ = font.render_aligned(s, at, VerticalPosition::Baseline, align, FontColor::Transparent(Ink::White), t);
+            }
+        }
+        let _ = font.render_aligned(s, pos, VerticalPosition::Baseline, align, FontColor::Transparent(ink), t);
+    }
+
+    /// `mixed` with `pos` on the text's baseline.
+    fn mixed_on<D: DrawTarget<Color = Ink>>(self, t: &mut D, s: &str, pos: Point, ink: Ink) {
+        self.mixed(t, s, pos - Point::new(0, ASCENT), ink);
+    }
+
     fn mixed<D: DrawTarget<Color = Ink>>(self, t: &mut D, s: &str, pos: Point, ink: Ink) {
         if self.halo {
             for (dx, dy) in OUTLINE {
@@ -217,9 +244,9 @@ impl Pen {
 /// Between sunrise and sunset in the events header.
 const SUN_GAP: i32 = 4;
 
-/// The weather columns: Now with the time of the sync (`synced`) and its
-/// temperature (`outdoor` when measured, else the hour's forecast, then "/"
-/// and the `room` temperature), +2 h, +6 h.
+/// The weather columns: now, headed by the time of the sync (`synced`), with
+/// its temperature (`outdoor` when measured, else the hour's forecast, then
+/// "/" and the `room` temperature), +2 h, +6 h.
 pub fn draw_weather_box<'s>(
     fb: &mut FrameBuffer,
     forecast: Option<impl Iterator<Item = &'s HourSlot>>,
@@ -245,11 +272,11 @@ pub fn draw_weather_box<'s>(
         let c = HorizontalAlignment::Center;
         let degrees = |t: f32| t.round() as i32;
         let now = match synced {
-            Some((h, m)) => format!("Now {h:02}:{m:02}"),
-            None => "Now".to_string(),
+            Some((h, m)) => format!("{h:02}:{m:02}"),
+            None => hour_label(s.hour),
         };
         let (label, temp) = match (i, room) {
-            (0, Some(room)) => (now, format!("{}/{}", degrees(outdoor.unwrap_or(s.temp_c)), degrees(room))),
+            (0, Some(room)) => (now, format!("{}/{}°", degrees(outdoor.unwrap_or(s.temp_c)), degrees(room))),
             (0, None) => (now, format!("{}°", degrees(outdoor.unwrap_or(s.temp_c)))),
             _ => (hour_label(s.hour), format!("{}°", degrees(s.temp_c))),
         };
@@ -269,7 +296,7 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let mut t = frame(fb, &r, backdrop);
     let at = |x: i32, y: i32| o + Point::new(x, y);
     let (day, day_ink) = if info.tomorrow { ("Tomorrow", Ink::Blue) } else { (info.date, Ink::Black) };
-    pen.text(&mut t, &TITLE_FONT, day, at(PAD, HEADER_Y), HorizontalAlignment::Left, day_ink);
+    pen.text_on(&mut t, &TITLE_FONT, day, at(PAD, HEADER_BASE), HorizontalAlignment::Left, day_ink);
     // right side, drawn right to left: sunrise and sunset, or the place
     // (which may be Cyrillic or Hebrew) when they are not known
     let mut right = r.size.width as i32 - PAD;
@@ -277,13 +304,14 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
         Some((rise, set)) => {
             for (time, up) in [(set, false), (rise, true)] {
                 let label = format!("{:02}:{:02}", time.0, time.1);
-                pen.text(&mut t, &SMALL_FONT, &label, at(right, HEADER_Y + 2), HorizontalAlignment::Right, Ink::Black);
+                pen.text_on(&mut t, &SMALL_FONT, &label, at(right, HEADER_BASE), HorizontalAlignment::Right, Ink::Black);
                 right -= text_width(&SMALL_FONT, &label) + 1;
-                sun_glyph(&mut t, at(right - 11, HEADER_Y + 2), up, pen.halo);
+                // the glyph's horizon on the baseline
+                sun_glyph(&mut t, at(right - 11, HEADER_BASE - 9), up, pen.halo);
                 right -= 11 + SUN_GAP;
             }
         }
-        None => pen.mixed(&mut t, info.status, at(right - mixed_width(info.status), HEADER_Y + 1), Ink::Black),
+        None => pen.mixed_on(&mut t, info.status, at(right - mixed_width(info.status), HEADER_BASE), Ink::Black),
     }
     let _ = Line::new(at(PAD, RULE_Y), at(r.size.width as i32 - PAD, RULE_Y))
         .into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1))
@@ -301,22 +329,21 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
         Some(e) => e,
     };
     // titles start just after the widest possible time label
-    let time_w = SMALL_FONT.get_rendered_dimensions("00:00-00:00", Point::zero(), VerticalPosition::Top).map_or(80, |d| d.advance.x);
-    let title_x = PAD + time_w + 8;
+    let title_x = PAD + text_width(&TITLE_FONT, "00:00-00:00") + 6;
     let shown = if events.len() > EVENT_ROWS { EVENT_ROWS - 1 } else { events.len() };
     for (i, e) in events.iter().take(shown).enumerate() {
         let y = ROW_Y + ROW_H * i as i32;
         let time = event_time_label(e);
         let ink = if e.start.is_some() { Ink::Black } else { Ink::Red };
-        pen.text(&mut t, &SMALL_FONT, &time, at(PAD, y + 2), HorizontalAlignment::Left, ink);
+        pen.text_on(&mut t, &TITLE_FONT, &time, at(PAD, y + ASCENT), HorizontalAlignment::Left, ink);
         // titles are clipped at the box edge
         let row = Rectangle::new(at(title_x, y), Size::new(r.size.width - title_x as u32 - PAD as u32, ROW_H as u32));
-        pen.mixed(&mut t.clipped(&row), &e.title, at(title_x, y + 1), Ink::Black);
+        pen.mixed(&mut t.clipped(&row), &e.title, at(title_x, y), Ink::Black);
     }
     if shown < events.len() {
         let y = ROW_Y + ROW_H * shown as i32;
         let more = format!("+{} more", events.len() - shown);
-        pen.text(&mut t, &SMALL_FONT, &more, at(title_x, y + 2), HorizontalAlignment::Left, Ink::Blue);
+        pen.text_on(&mut t, &TITLE_FONT, &more, at(title_x, y + ASCENT), HorizontalAlignment::Left, Ink::Blue);
     }
 }
 
@@ -509,38 +536,38 @@ pub fn draw_spend_box(fb: &mut FrameBuffer, r: &Rectangle, name: &str, spend: Op
     // the name in blue in the events header's title font ("Tomorrow"); one
     // in another script in the events' font, about as big
     let title = |t: &mut Clipped<FrameBuffer>, w: i32| {
-        let mut t = t.clipped(&cell(x, HEADER_Y, w));
+        let mut t = t.clipped(&cell(x, HEADER_BASE - ASCENT, w));
         if name.chars().all(|c| u32::from(c) < 0x100) {
-            pen.text(&mut t, &TITLE_FONT, name, at(x, HEADER_Y), HorizontalAlignment::Left, Ink::Blue);
+            pen.text_on(&mut t, &TITLE_FONT, name, at(x, HEADER_BASE), HorizontalAlignment::Left, Ink::Blue);
         } else {
-            pen.mixed(&mut t, name, at(x, HEADER_Y + 1), Ink::Blue);
+            pen.mixed_on(&mut t, name, at(x, HEADER_BASE), Ink::Blue);
         }
     };
     let Some(s) = spend else {
         title(&mut t, right - x);
-        pen.text(&mut t, &SMALL_FONT, "unavailable", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
+        pen.text_on(&mut t, &TITLE_FONT, "unavailable", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
         return;
     };
     // the name, and the next debit at the right
     let total = shekels(s.period);
     let total_w = mixed_width(&total);
-    pen.mixed(&mut t, &total, at(right - total_w, HEADER_Y + 1), Ink::Black);
+    pen.mixed_on(&mut t, &total, at(right - total_w, HEADER_BASE), Ink::Black);
     title(&mut t, right - total_w - 6 - x);
     // the debit without installments
     let rest = shekels(s.without_installments());
-    pen.text(&mut t, &SMALL_FONT, "w/o inst.", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
-    pen.mixed(&mut t, &rest, at(right - mixed_width(&rest), ROW_Y + 1), Ink::Black);
-    // the latest purchases: amounts right-aligned in their column, the merchant after
+    pen.text_on(&mut t, &TITLE_FONT, "w/o inst.", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
+    pen.mixed(&mut t, &rest, at(right - mixed_width(&rest), ROW_Y), Ink::Black);
+    // the latest purchases: amounts at the left edge, the merchants after the widest
     let amounts: Vec<String> = s.last.iter().map(|p| shekels(p.amount)).collect();
     let amount_w = amounts.iter().map(|a| mixed_width(a)).max().unwrap_or(0);
     for (k, (p, amount)) in s.last.iter().zip(&amounts).enumerate() {
         let y = ROW_Y + ROW_H * (k as i32 + 1);
-        pen.mixed(&mut t, amount, at(x + amount_w - mixed_width(amount), y + 1), Ink::Black);
+        pen.mixed(&mut t, amount, at(x, y), Ink::Black);
         // a Hebrew name too long for its place loses its end, not its start
         let mx = x + amount_w + 6;
         let w = mixed_width(&p.merchant);
         let from = if w > right - mx && is_rtl(&p.merchant) { right - w } else { mx };
-        pen.mixed(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(from, y + 1), Ink::Black);
+        pen.mixed(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(from, y), Ink::Black);
     }
 }
 
@@ -1288,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn the_now_column_shows_the_sync_and_outdoor_slash_room() {
+    fn the_first_column_shows_the_sync_and_outdoor_slash_room() {
         let s = slots(14.0);
         let draw = |temps, synced| {
             let mut fb = FrameBuffer::new(Ink::Green);
@@ -1303,8 +1330,8 @@ mod tests {
         }
         assert_ne!(draw((Some(16.0), Some(22.0)), None).as_bytes(), draw((Some(16.0), Some(23.0)), None).as_bytes(), "room");
         assert_ne!(draw((None, None), Some((21, 30))).as_bytes(), draw((None, None), Some((21, 31))).as_bytes(), "sync time");
-        // "16/22" and "Now 21:30" fit the Now column at their widest
-        assert!(text_width(&TEMP_FONT, "-10/30") <= NOW_W && text_width(&SMALL_FONT, "Now 23:59") <= NOW_W);
+        // the time and "16/22" fit the column at their widest
+        assert!(text_width(&TEMP_FONT, "-10/30°") <= NOW_W && text_width(&SMALL_FONT, "23:59") <= NOW_W);
     }
 
     #[test]

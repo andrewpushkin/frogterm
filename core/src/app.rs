@@ -932,7 +932,7 @@ pub fn compose(
     // only what is still ahead: today's events not yet over, else tomorrow's
     let (events, tomorrow) = info.events_for(today);
     let agenda = calendar::agenda(events, tomorrow, now_hm);
-    // the Now column: the time of the sync, outdoor (measured while fresh) / room temperature
+    // the first column: the time of the sync, outdoor (measured while fresh) / room temperature
     let outdoor = info.forecast.as_ref().and_then(|f| f.measured(now));
     let synced = (info.fetched_at > 0).then(|| {
         let secs = tz::to_local(info.fetched_at).1;

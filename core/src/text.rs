@@ -31,6 +31,9 @@ mod font {
     include!(concat!(env!("OUT_DIR"), "/font.rs"));
 }
 
+/// Pixels from the top `draw_mixed` draws at to the baseline.
+pub const ASCENT: i32 = font::ASCENT;
+
 fn glyph(ch: char) -> Option<&'static Glyph> {
     font::GLYPHS.binary_search_by_key(&ch, |g| g.ch).ok().map(|i| &font::GLYPHS[i])
 }
