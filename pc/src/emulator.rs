@@ -766,11 +766,9 @@ fn fetch_weather(agent: &ureq::Agent, cfg: &Config) -> Result<Forecast> {
         }
     };
     let f = weather::parse_forecast(&net::get_text(agent, &weather::forecast_url(lat, lon))?)?;
-    let line: Vec<String> = f
-        .slots
+    let line: Vec<String> = weather::OFFSETS
         .iter()
-        .step_by(weather::STEP_HOURS)
-        .take(weather::SLOTS)
+        .filter_map(|&k| f.slots.get(k))
         .map(|s| format!("{:02}h {:.0}° {}%", s.hour, s.temp_c, s.precip_pct))
         .collect();
     log::info!("weather at {lat:.4}, {lon:.4}: {}", line.join(" | "));

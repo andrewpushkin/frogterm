@@ -920,7 +920,7 @@ pub fn compose(
     let (events, tomorrow) = info.events_for(today);
     let agenda = calendar::agenda(events, tomorrow, now_hm);
     draw_weather_box(&mut fb, info.forecast.as_ref().and_then(|f| f.window(now)), backdrop);
-    // unusual humidity or strong wind at the third column (+4 h), in a tab on the box
+    // unusual humidity or strong wind at the third column (+6 h), in a tab on the box
     if let Some(ahead) = info.forecast.as_ref().and_then(|f| f.window(now)).and_then(|mut w| w.nth(2)) {
         draw_weather_tab(&mut fb, ahead);
     }
@@ -1176,7 +1176,7 @@ mod tests {
 
     /// Anything drawn in the cards' line.
     fn cards_line(fb: &FrameBuffer) -> bool {
-        let r = crate::layout::cards_rect();
+        let r = crate::layout::cards_line_rect();
         (r.top_left.y..r.top_left.y + r.size.height as i32)
             .any(|y| (r.top_left.x..r.top_left.x + r.size.width as i32).any(|x| fb.get(x as u32, y as u32) == Ink::Black))
     }

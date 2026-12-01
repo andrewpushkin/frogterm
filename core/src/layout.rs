@@ -28,8 +28,14 @@ pub const ICON_SIZE: u32 = 28;
 /// Event lines under the header; with more events the last line says "+N more".
 pub const EVENT_ROWS: usize = 4;
 
-pub const BOX_W: u32 = 388;
+/// The boxes along the bottom edge, left to right: events, cards, weather.
+pub const EVENTS_W: u32 = 320;
+pub const WEATHER_W: u32 = 180;
+/// The cards' box takes the rest of the width, in the middle.
+pub const CARDS_W: u32 = WIDTH - 2 * MARGIN - EVENTS_W - WEATHER_W - 2 * BOX_GAP;
 pub const BOX_H: u32 = 96;
+/// Between two boxes.
+const BOX_GAP: u32 = 6;
 const MARGIN: u32 = 8;
 const PAD: i32 = 8;
 
@@ -65,7 +71,7 @@ static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB10_t
 static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf>();
 
 // weather box rows (tops, relative to the box)
-/// Seven columns (`weather::SLOTS`) across the box.
+/// Three columns (`weather::OFFSETS`) across the box.
 const COL_W: i32 = 54;
 const HOUR_Y: i32 = 5;
 const ICON_CY: i32 = 34;
@@ -130,12 +136,18 @@ pub fn event_time_label(e: &DayEvent) -> String {
 
 /// Bottom-left box.
 pub fn events_rect() -> Rectangle {
-    Rectangle::new(Point::new(MARGIN as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(BOX_W, BOX_H))
+    Rectangle::new(Point::new(MARGIN as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(EVENTS_W, BOX_H))
+}
+
+/// Bottom-middle box, between the other two.
+pub fn cards_rect() -> Rectangle {
+    let e = events_rect();
+    Rectangle::new(Point::new(e.top_left.x + (EVENTS_W + BOX_GAP) as i32, e.top_left.y), Size::new(CARDS_W, BOX_H))
 }
 
 /// Bottom-right box.
 pub fn weather_rect() -> Rectangle {
-    Rectangle::new(Point::new((WIDTH - MARGIN - BOX_W) as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(BOX_W, BOX_H))
+    Rectangle::new(Point::new((WIDTH - MARGIN - WEATHER_W) as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(WEATHER_W, BOX_H))
 }
 
 /// The box outline (and white fill for `Solid`); everything drawn through the
@@ -199,12 +211,12 @@ pub fn draw_weather_box<'s>(fb: &mut FrameBuffer, forecast: Option<impl Iterator
     let o = r.top_left;
     let mut t = frame(fb, &r, backdrop);
     let Some(slots) = forecast else {
-        let mid = o + Point::new((BOX_W / 2) as i32, 40);
+        let mid = o + Point::new((r.size.width / 2) as i32, 40);
         pen.text(&mut t, &TITLE_FONT, "weather unavailable", mid, HorizontalAlignment::Center, Ink::Black);
         return;
     };
-    let left = (BOX_W as i32 - crate::weather::SLOTS as i32 * COL_W) / 2;
-    for (i, s) in slots.take(crate::weather::SLOTS).enumerate() {
+    let left = (r.size.width as i32 - crate::weather::OFFSETS.len() as i32 * COL_W) / 2;
+    for (i, s) in slots.take(crate::weather::OFFSETS.len()).enumerate() {
         let cx = o.x + left + COL_W * i as i32 + COL_W / 2;
         let at = |y: i32| Point::new(cx, o.y + y);
         let c = HorizontalAlignment::Center;
@@ -226,7 +238,7 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let (day, day_ink) = if info.tomorrow { ("Tomorrow", Ink::Blue) } else { (info.date, Ink::Black) };
     pen.text(&mut t, &TITLE_FONT, day, at(PAD, HEADER_Y), HorizontalAlignment::Left, day_ink);
     // right side, drawn right to left: room temperature, place + time
-    let mut right = BOX_W as i32 - PAD;
+    let mut right = r.size.width as i32 - PAD;
     if let Some(c) = info.room_c {
         let label = format!("{}°", c.round() as i32);
         pen.text(&mut t, &SMALL_FONT, &label, at(right, HEADER_Y + 2), HorizontalAlignment::Right, Ink::Black);
@@ -250,7 +262,9 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     if info.sync_failed {
         no_wifi_icon(&mut t, at(status_x - 6 - 16, HEADER_Y + 1), pen.halo);
     }
-    let _ = Line::new(at(PAD, RULE_Y), at(BOX_W as i32 - PAD, RULE_Y)).into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1)).draw(&mut t);
+    let _ = Line::new(at(PAD, RULE_Y), at(r.size.width as i32 - PAD, RULE_Y))
+        .into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1))
+        .draw(&mut t);
 
     let events = match info.events {
         None => {
@@ -273,7 +287,7 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
         let ink = if e.start.is_some() { Ink::Black } else { Ink::Red };
         pen.text(&mut t, &SMALL_FONT, &time, at(PAD, y + 2), HorizontalAlignment::Left, ink);
         // titles are clipped at the box edge
-        let row = Rectangle::new(at(title_x, y), Size::new(BOX_W - title_x as u32 - PAD as u32, ROW_H as u32));
+        let row = Rectangle::new(at(title_x, y), Size::new(r.size.width - title_x as u32 - PAD as u32, ROW_H as u32));
         pen.mixed(&mut t.clipped(&row), &e.title, at(title_x, y + 1), Ink::Black);
     }
     if shown < events.len() {
@@ -309,7 +323,7 @@ pub fn weather_tab_rect(details: &[Detail]) -> Option<Rectangle> {
     let content: i32 = details.iter().map(detail_parts).map(|(icon, s)| icon + ICON_GAP + text_width(&SMALL_FONT, s)).sum();
     let w = 2 * TAB_PAD + content + DETAIL_GAP * (details.len() as i32 - 1);
     let b = weather_rect();
-    let right = b.top_left.x + BOX_W as i32;
+    let right = b.top_left.x + b.size.width as i32;
     Some(Rectangle::new(Point::new(right - w, b.top_left.y - TAB_H as i32 + TAB_OVERLAP), Size::new(w as u32, TAB_H)))
 }
 
@@ -449,7 +463,7 @@ pub fn draw_low_battery(fb: &mut FrameBuffer) {
 
 /// Where the cards' spending goes: a line right over the events box (the
 /// weather tab is over the other box's right end).
-pub fn cards_rect() -> Rectangle {
+pub fn cards_line_rect() -> Rectangle {
     const H: u32 = 20;
     let e = events_rect();
     Rectangle::new(Point::new(e.top_left.x - 2, e.top_left.y - H as i32 - 1), Size::new(WIDTH * 3 / 4, H))
@@ -458,7 +472,7 @@ pub fn cards_rect() -> Rectangle {
 /// The cards' spending (`cards::label`): a label without a box (black, white
 /// outline) in the events' font, which has ₪.
 pub fn draw_cards_line(fb: &mut FrameBuffer, text: &str) {
-    let r = cards_rect();
+    let r = cards_line_rect();
     let mut t = fb.clipped(&r);
     Pen { halo: true }.mixed(&mut t, text, Point::new(r.top_left.x + 2, r.top_left.y + 2), Ink::Black);
 }
@@ -706,7 +720,7 @@ mod tests {
     use super::*;
 
     fn slots(temp: f32) -> Vec<HourSlot> {
-        (0..crate::weather::SLOTS as u8)
+        (0..crate::weather::OFFSETS.len() as u8)
             .map(|i| HourSlot {
                 hour: 6 + 2 * i,
                 temp_c: temp + f32::from(i),
@@ -899,11 +913,13 @@ mod tests {
     }
 
     #[test]
-    fn boxes_are_mirrored_and_cover_at_most_20_percent() {
-        let (e, w) = (events_rect(), weather_rect());
-        assert_eq!(e.size, w.size);
-        assert_eq!(e.top_left.y, w.top_left.y, "same height on screen");
-        assert!(e.intersection(&w).is_zero_sized(), "boxes overlap");
+    fn three_boxes_in_a_row_cover_at_most_20_percent() {
+        let (e, c, w) = (events_rect(), cards_rect(), weather_rect());
+        for r in [c, w] {
+            assert_eq!((r.top_left.y, r.size.height), (e.top_left.y, e.size.height), "one row, one height");
+        }
+        assert_eq!(c.top_left.x - (e.top_left.x + e.size.width as i32), BOX_GAP as i32);
+        assert_eq!(w.top_left.x - (c.top_left.x + c.size.width as i32), BOX_GAP as i32);
         let left_margin = e.top_left.x;
         let right_margin = WIDTH as i32 - 1 - w.bottom_right().unwrap().x;
         assert_eq!(left_margin, right_margin, "not symmetric");
@@ -911,7 +927,9 @@ mod tests {
         assert!((0..=16).contains(&bottom), "not at the bottom: {bottom}");
         // with the weather tab at its widest (the rows it shares with the box count once)
         let tab = weather_tab_rect(&[Detail::Humidity("100%".into()), Detail::Wind("188 km/h".into())]).unwrap();
-        let covered = 2 * e.size.width * e.size.height + tab.size.width * (tab.size.height - TAB_OVERLAP as u32);
+        assert!(tab.top_left.x >= w.top_left.x, "the tab stays over the weather box");
+        let covered =
+            [e, c, w].iter().map(|r| r.size.width * r.size.height).sum::<u32>() + tab.size.width * (tab.size.height - TAB_OVERLAP as u32);
         assert!(covered * 5 <= WIDTH * HEIGHT, "boxes cover {covered} px, more than 20 %");
     }
 
