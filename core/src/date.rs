@@ -47,8 +47,13 @@ impl Date {
 
     /// e.g. "Wed 25 Nov".
     pub fn label(self) -> String {
+        format!("{} {}", self.day_label(), self.month_name())
+    }
+
+    /// The weekday and the day, e.g. "Wed 25" (the calendar's header).
+    pub fn day_label(self) -> String {
         const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        format!("{} {} {}", DAYS[usize::from(self.weekday())], self.day, self.month_name())
+        format!("{} {}", DAYS[usize::from(self.weekday())], self.day)
     }
 
     /// When a photo was taken, e.g. "7 Nov 2026".
@@ -108,6 +113,7 @@ mod tests {
         assert_eq!(d(1970, 1, 1).weekday(), 3, "Thursday");
         assert_eq!(d(2026, 11, 25).label(), "Wed 25 Nov");
         assert_eq!(d(2027, 1, 3).label(), "Sun 3 Jan");
+        assert_eq!(d(2026, 11, 25).day_label(), "Wed 25");
     }
 
     #[test]

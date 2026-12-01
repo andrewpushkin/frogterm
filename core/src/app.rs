@@ -83,8 +83,9 @@ pub struct State {
 pub const CHARGE_REDRAW_SECS: u64 = 30 * 60;
 
 /// The stored photos' layout, kept with them: 1 plain (no veil), 2 the date
-/// left of the battery, 3 the date 14 px. Photos of another layout are replaced.
-pub const STOCK_LAYOUT: u8 = 3;
+/// left of the battery, 3 the date 14 px, 4 not bold. Photos of another
+/// layout are replaced.
+pub const STOCK_LAYOUT: u8 = 4;
 
 /// Settings the wake logic needs.
 #[derive(Debug, Clone)]
@@ -946,7 +947,7 @@ pub fn compose(
     }
     draw_events_box(
         &mut fb,
-        &EventsInfo { date: &today.label(), status, events: agenda.events.as_deref(), tomorrow: agenda.tomorrow, sun },
+        &EventsInfo { date: &today.day_label(), status, events: agenda.events.as_deref(), tomorrow: agenda.tomorrow, sun },
         backdrop,
     );
     for (name, r) in cfg.spend_people.iter().zip(spend_rects(cfg)) {

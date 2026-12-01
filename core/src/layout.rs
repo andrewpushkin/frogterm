@@ -33,8 +33,8 @@ pub const EVENT_ROWS: usize = 4;
 
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
-pub const EVENTS_W: u32 = 240;
-pub const SPEND_W: u32 = 192;
+pub const EVENTS_W: u32 = 226;
+pub const SPEND_W: u32 = 199;
 pub const WEATHER_W: u32 = 166;
 pub const SPEND_BOXES: usize = 2;
 pub const BOX_H: u32 = 93;
@@ -57,7 +57,7 @@ pub enum Backdrop {
 }
 
 pub struct EventsInfo<'a> {
-    /// e.g. "Wed 25 Nov".
+    /// e.g. "Wed 25".
     pub date: &'a str,
     /// Right side of the header when there are no sun times: the place,
     /// e.g. "Tel Aviv" (empty: nothing).
@@ -70,13 +70,13 @@ pub struct EventsInfo<'a> {
     pub tomorrow: bool,
 }
 
-// all text is 14 px (owner's choice): bold for the headings and the labels
-// over the photo, regular for the rows
+// all text is 14 px (owner's choice): bold only for the headings ("Tomorrow",
+// the names), regular for everything else
 static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tf>();
 /// The rows' times and labels: like the titles, not bold.
 static ROW_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
-static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tf>();
-static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tf>();
+static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
+static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
 
 // weather box rows (tops, relative to the box)
 /// The three columns (`weather::OFFSETS`): the first one's middle, then the
@@ -1108,7 +1108,7 @@ mod tests {
         // the date on the left; right to left (see `draw_events_box`) the
         // sunset and sunrise (time, 1, glyph 11, `SUN_GAP` each), 4 px apart
         let sun = 2 * (text_width(&SMALL_FONT, "00:00") + 1 + 11) + SUN_GAP;
-        for day in ["Wed 30 Sep", "Tomorrow"] {
+        for day in ["Wed 30", "Tomorrow"] {
             let need = PAD + text_width(&TITLE_FONT, day) + 4 + sun + PAD;
             assert!(need <= EVENTS_W as i32, "{day:?} needs {need} px");
         }
