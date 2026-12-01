@@ -73,6 +73,9 @@ pub struct State {
     /// On the charger: when the photo on the panel is drawn again with the
     /// battery level then (every `CHARGE_REDRAW_SECS`, once more when full).
     pub charge_at: Option<i64>,
+    /// The battery is below `battery::MIN_SYNC_PERCENT` and its warning is
+    /// on the panel (drawn once, not at every wake).
+    pub low_battery_shown: bool,
 }
 
 /// On the charger the battery on the screen is brought up to date this often.
@@ -552,10 +555,17 @@ fn run_lit(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r
     let any_now = r.now.or_else(|| dev.clock());
 
     log::info!("battery {:?} mV = {:?} %", r.battery_mv, r.battery_mv.map(battery::percent));
-    if r.battery_mv.is_some_and(battery::too_low_to_update) {
-        log::warn!("battery too low for a panel refresh");
-        return (sleep_until_next(dev, state, r.now, cfg.update_times), r.now, Outcome::Failed);
+    if r.battery_mv.is_some_and(battery::too_low_to_sync) {
+        log::warn!("battery below {} %: no sync, the warning on the screen", battery::MIN_SYNC_PERCENT);
+        if press.is_some() || !state.low_battery_shown {
+            // saved first: a brown-out half way does not try again and again
+            state.low_battery_shown = true;
+            dev.save_state(state);
+            show_current(dev, state, cfg, any_now, r, state.sync_failed);
+        }
+        return (sleep_until_next(dev, state, any_now, cfg.update_times), any_now, Outcome::Failed);
     }
+    state.low_battery_shown = false;
 
     // if this update hangs or crashes, the watchdog's 30-minute sleep must
     // count as a retry, not as an early wake before the daily update
@@ -633,7 +643,7 @@ fn run_lit(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r
         Err(e) => {
             log::error!("update failed: {e:#}");
             state.sync_failed = true;
-            show_failed_sync(dev, state, cfg, any_now.or_else(|| dev.clock()), r);
+            show_current(dev, state, cfg, any_now.or_else(|| dev.clock()), r, true);
             state.attempt = state.attempt.saturating_add(1);
             let retry = schedule::after_failure(any_now, state.attempt, cfg.update_times);
             if schedule::retry_after_failure(state.attempt).is_none() {
@@ -670,17 +680,18 @@ fn browse(
     Ok(())
 }
 
-/// After a failed update: the photo already on the panel again, with the
-/// stored weather and events and the crossed-out Wi-Fi icon, so the failure
-/// is visible (nothing is drawn if there is no stored photo or no time).
-fn show_failed_sync(dev: &mut impl Device, state: &mut State, cfg: &Config, now: Option<i64>, r: Readings) {
+/// The photo already on the panel again, with the stored weather and events
+/// (or the battery warning): after a failed update with the crossed-out
+/// Wi-Fi icon (`sync_failed`), so the failure is visible. Nothing is drawn
+/// if there is no stored photo or no time.
+fn show_current(dev: &mut impl Device, state: &mut State, cfg: &Config, now: Option<i64>, r: Readings, sync_failed: bool) {
     let Some(now) = now else { return };
     let Some(photo) = dev.load_screen(state.current) else { return };
     let info = dev.load_info().unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
-    let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), true, update_notice(state, now).as_deref());
+    let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), sync_failed, update_notice(state, now).as_deref());
     match dev.show(fb) {
         Ok(()) => state.last_refresh = Some(now),
-        Err(e) => log::warn!("could not show the failed sync: {e:#}"),
+        Err(e) => log::warn!("could not redraw the screen: {e:#}"),
     }
 }
 
@@ -871,6 +882,11 @@ pub fn compose(
     }
     if let Some(text) = update {
         crate::layout::draw_update_notice(&mut fb, text);
+    }
+    // too low to sync: a warning in place of the boxes, whether they are on or not
+    if r.battery_mv.is_some_and(battery::too_low_to_sync) {
+        crate::layout::draw_low_battery(&mut fb);
+        return fb;
     }
     if !cfg.show_boxes {
         return fb;
@@ -1402,13 +1418,56 @@ mod tests {
         assert_eq!(dev.beeps, vec!["error"]);
     }
 
+    /// 3 %: below the sync limit.
+    fn low(now: i64) -> Readings {
+        Readings { battery_mv: Some(3290), ..at(now) }
+    }
+
     #[test]
-    fn low_battery_skips_the_refresh() {
+    fn below_5_percent_no_sync_the_warning_is_drawn_once() {
         let (mut dev, mut st) = stocked(3);
-        let r = Readings { battery_mv: Some(3300), ..at(T0) };
-        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), r);
-        assert!(dev.shown.is_empty());
-        assert_eq!(dev.beeps, vec!["error"]);
+        (st.current, st.target) = (1, T0);
+        run(&mut dev, &mut st, &cfg(), Wake::Timer, low(T0));
+        assert!(dev.online_calls.is_empty(), "no Wi-Fi");
+        assert_eq!(dev.shown, vec![Some(1)], "the photo on the panel, with the warning");
+        assert!(st.low_battery_shown);
+        assert_eq!(dev.saved, Some(st.clone()));
+        // the next updates: nothing more to draw
+        let t = st.target;
+        run(&mut dev, &mut st, &cfg(), Wake::Timer, low(t));
+        assert_eq!(dev.shown.len(), 1, "no refresh");
+        assert!(dev.online_calls.is_empty());
+        // a press: the warning again, the error beep
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), low(t + 3600));
+        assert_eq!(dev.shown, vec![Some(1), Some(1)]);
+        assert!(dev.online_calls.is_empty());
+        assert_eq!(st.ready_beep, Some(false), "the error beep once the panel's rest is over");
+        // charged: syncs again
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Update), at(t + 7200));
+        assert_eq!(dev.online_calls.len(), 1);
+        assert!(!st.low_battery_shown);
+    }
+
+    #[test]
+    fn the_battery_warning_replaces_the_boxes() {
+        let info = fresh_info(T0, None, Some((vec![], vec![])), None);
+        let draw = |r: Readings, boxes: bool| {
+            compose(&Config { show_boxes: boxes, ..cfg() }, FrameBuffer::new(Ink::Green), &info, T0, r, (1, 3), false, None)
+        };
+        let w = crate::layout::low_battery_rect();
+        let reds = |fb: &FrameBuffer| {
+            (w.top_left.y..w.top_left.y + w.size.height as i32)
+                .flat_map(|y| (w.top_left.x..w.top_left.x + w.size.width as i32).map(move |x| (x as u32, y as u32)))
+                .filter(|&(x, y)| fb.get(x, y) == Ink::Red)
+                .count()
+        };
+        for boxes in [true, false] {
+            let fb = draw(low(T0), boxes);
+            assert!(reds(&fb) > 50, "a red warning, boxes {boxes}");
+            assert_eq!(fb.as_bytes(), draw(low(T0), !boxes).as_bytes(), "the same with the boxes off");
+        }
+        assert_ne!(draw(at(T0), true).as_bytes(), draw(low(T0), true).as_bytes());
+        assert_eq!(reds(&draw(at(T0), false)), 0, "no warning above 5 %");
     }
 
     #[test]

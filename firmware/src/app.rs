@@ -86,6 +86,7 @@ impl Nvs {
             },
             updated_at: nvs.get_i64("updated_at")?,
             charge_at: nvs.get_i64("charge_at")?,
+            low_battery_shown: nvs.get_u8("low_bat_shown")? == Some(1),
         };
         let cfg = crate::settings::load(&nvs);
         Ok((Nvs { nvs, last_ap }, state, cfg))
@@ -123,6 +124,7 @@ impl Nvs {
         if let Some(t) = s.last_refresh {
             let _ = nvs.set_i64("refreshed", t);
         }
+        let _ = nvs.set_u8("low_bat_shown", u8::from(s.low_battery_shown));
         let _ = match s.charge_at {
             Some(t) => nvs.set_i64("charge_at", t),
             None => nvs.remove("charge_at").map(|_| ()),

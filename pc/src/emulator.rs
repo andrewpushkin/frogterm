@@ -748,7 +748,7 @@ const STATE_HEADER: &str = "frogterm-state v1";
 /// The device's NVS state as text (out/state.txt).
 fn state_to_text(s: &State) -> String {
     format!(
-        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nstock_layout {}\nfirmware {}\nupdated {}\ncharge_at {}\n",
+        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nstock_layout {}\nfirmware {}\nupdated {}\ncharge_at {}\nlow_battery_shown {}\n",
         s.target,
         s.attempt,
         s.stock_count,
@@ -761,7 +761,8 @@ fn state_to_text(s: &State) -> String {
         if s.plain_stock { app::STOCK_LAYOUT } else { 0 },
         if s.firmware.is_empty() { "-" } else { &s.firmware },
         s.updated_at.map_or("-".into(), |t| t.to_string()),
-        s.charge_at.map_or("-".into(), |t| t.to_string())
+        s.charge_at.map_or("-".into(), |t| t.to_string()),
+        u8::from(s.low_battery_shown)
     )
 }
 
@@ -787,6 +788,7 @@ fn state_from_text(text: &str) -> Option<State> {
             "firmware" => s.firmware = if v == "-" { String::new() } else { v.to_string() },
             "updated" => s.updated_at = if v == "-" { None } else { Some(v.parse().ok()?) },
             "charge_at" => s.charge_at = if v == "-" { None } else { Some(v.parse().ok()?) },
+            "low_battery_shown" => s.low_battery_shown = v == "1",
             _ => {}
         }
     }
@@ -842,6 +844,7 @@ mod tests {
             firmware: "112".into(),
             updated_at: Some(1_795_888_200),
             charge_at: Some(1_795_591_800),
+            low_battery_shown: true,
         };
         assert_eq!(state_from_text(&state_to_text(&s)), Some(s));
         assert_eq!(state_from_text(&state_to_text(&State::default())), Some(State::default()));
@@ -853,7 +856,8 @@ mod tests {
         for pct in [0, 50, 90, 100] {
             assert!(battery::percent(battery_mv_for(pct)) >= pct);
         }
-        assert!(!battery::too_low_to_update(battery_mv_for(50)));
+        assert!(!battery::too_low_to_sync(battery_mv_for(50)));
+        assert!(battery::too_low_to_sync(battery_mv_for(4)));
     }
 
     #[test]

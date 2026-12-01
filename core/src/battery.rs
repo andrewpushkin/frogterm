@@ -53,11 +53,12 @@ pub fn shown_percent(mv: u32, charging: bool) -> u8 {
     }
 }
 
-/// Below this an e-paper refresh risks a brown-out half way: skip the update.
-pub const MIN_UPDATE_MV: u32 = 3450;
+/// Below this charge no sync (Wi-Fi draws far more than a panel refresh):
+/// the screen asks for the charger instead.
+pub const MIN_SYNC_PERCENT: u8 = 5;
 
-pub fn too_low_to_update(mv: u32) -> bool {
-    mv < MIN_UPDATE_MV
+pub fn too_low_to_sync(mv: u32) -> bool {
+    percent(mv) < MIN_SYNC_PERCENT
 }
 
 #[cfg(test)]
@@ -104,8 +105,10 @@ mod tests {
     }
 
     #[test]
-    fn too_low_to_update() {
-        assert!(super::too_low_to_update(3449));
-        assert!(!super::too_low_to_update(3450));
+    fn too_low_to_sync_below_5_percent() {
+        assert!(too_low_to_sync(3299), "{} %", percent(3299));
+        assert!(!too_low_to_sync(3300), "5 %");
+        assert!(too_low_to_sync(3000));
+        assert!(!too_low_to_sync(3700));
     }
 }

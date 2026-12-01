@@ -357,7 +357,7 @@ pub fn photo_date_rect(area: &Rectangle) -> Rectangle {
     const H: u32 = 18;
     let right = area.top_left.x + area.size.width as i32 - MARGIN as i32;
     // the screen's top-right corner is the battery's
-    let right = if area.top_left.x + area.size.width as i32 >= WIDTH as i32 { right.min(battery_rect().top_left.x - 2) } else { right };
+    let right = if area.top_left.x + area.size.width as i32 >= WIDTH as i32 { right.min(battery_rect().top_left.x) } else { right };
     Rectangle::new(Point::new(right - W as i32, area.top_left.y + MARGIN as i32 - 4), Size::new(W, H))
 }
 
@@ -405,22 +405,46 @@ pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8) {
 /// Where the battery goes: the screen's top-right corner (the photo's date
 /// moves left of it).
 pub fn battery_rect() -> Rectangle {
-    const W: u32 = 60; // icon + "100%" plus the outline, with room to spare
+    const W: u32 = 20; // the icon and its white plate
     const H: u32 = 18;
     Rectangle::new(Point::new(WIDTH as i32 - MARGIN as i32 + 2 - W as i32, MARGIN as i32 - 4), Size::new(W, H))
 }
 
-/// Battery icon and charge, e.g. "87%": a small label without a box, like
-/// the photo counter; the icon's fill is red below 20 %.
+/// The battery icon, filled by `pct` (no digits): green, red below 20 %.
 pub fn draw_battery(fb: &mut FrameBuffer, pct: u8) {
     let r = battery_rect();
     let mut t = fb.clipped(&r);
-    let pen = Pen { halo: true };
-    let right = r.top_left.x + r.size.width as i32 - 2;
-    let label = format!("{pct}%");
-    pen.text(&mut t, &SMALL_FONT, &label, Point::new(right, r.top_left.y + 2), HorizontalAlignment::Right, Ink::Black);
-    let icon_x = right - text_width(&SMALL_FONT, &label) - 3 - 16;
-    battery_icon(&mut t, Point::new(icon_x, r.top_left.y + 4), pct, pen.halo);
+    // the icon's middle at the date's text middle
+    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 5), pct, true);
+}
+
+/// The battery warning in place of both boxes, along the bottom edge.
+pub fn low_battery_rect() -> Rectangle {
+    let (e, w) = (events_rect(), weather_rect());
+    Rectangle::with_corners(e.top_left, w.bottom_right().unwrap_or(w.top_left))
+}
+
+/// Below the sync limit: a big empty battery in red and what to do, in a
+/// white box where the calendar and weather boxes are.
+pub fn draw_low_battery(fb: &mut FrameBuffer) {
+    let r = low_battery_rect();
+    let mut t = frame(fb, &r, Backdrop::Solid);
+    let pen = Pen { halo: false };
+    // 64x32 battery outline, a sliver of red charge
+    let (bw, bh) = (64u32, 32u32);
+    let text1 = "Battery low: please charge";
+    let text2 = "Photos, weather and calendar update again once it is charged";
+    let text_w = text_width(&TITLE_FONT, text1).max(text_width(&SMALL_FONT, text2));
+    let x = r.top_left.x + (r.size.width as i32 - (bw as i32 + 6 + 24 + text_w)) / 2;
+    let y = r.top_left.y + (r.size.height as i32 - bh as i32) / 2;
+    let red = PrimitiveStyle::with_fill(Ink::Red);
+    let _ = Rectangle::new(Point::new(x, y), Size::new(bw, bh)).into_styled(PrimitiveStyle::with_stroke(Ink::Red, 3)).draw(&mut t);
+    let _ = Rectangle::new(Point::new(x + bw as i32, y + 9), Size::new(6, bh - 18)).into_styled(red).draw(&mut t);
+    let _ = Rectangle::new(Point::new(x + 6, y + 6), Size::new(6, bh - 12)).into_styled(red).draw(&mut t);
+    let tx = x + bw as i32 + 6 + 24;
+    let mid = r.top_left.y + r.size.height as i32 / 2;
+    pen.text(&mut t, &TITLE_FONT, text1, Point::new(tx, mid - 22), HorizontalAlignment::Left, Ink::Red);
+    pen.text(&mut t, &SMALL_FONT, text2, Point::new(tx, mid + 6), HorizontalAlignment::Left, Ink::Black);
 }
 
 /// Width of `s` in the small labels' font (the counter, the update line).
@@ -1039,24 +1063,41 @@ mod tests {
 
     #[test]
     fn battery_sits_in_the_top_right_corner() {
+        // blue: an ink the icon does not use
         let draw = |pct| {
-            let mut fb = FrameBuffer::new(Ink::Green);
+            let mut fb = FrameBuffer::new(Ink::Blue);
             draw_battery(&mut fb, pct);
             fb
         };
         let r = battery_rect();
         assert!(WIDTH as i32 - r.bottom_right().unwrap().x < 12 && r.top_left.y < 20 && r.size.height < 30, "{r:?}");
         let count = |fb: &FrameBuffer, ink| (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) == ink).count();
+        let drawn = |fb: &FrameBuffer| WIDTH as usize * HEIGHT as usize - count(fb, Ink::Blue);
         for pct in [0, 9, 87, 100] {
             let fb = draw(pct);
-            untouched_outside(&fb, &r);
-            assert!(count(&fb, Ink::Black) > 0 && count(&fb, Ink::White) > 0, "black on a white outline");
+            assert!(count(&fb, Ink::Black) > 0 && count(&fb, Ink::White) > 0, "black on a white plate");
+            // only the icon (16x8) on its plate (18x10): no digits, nothing cut off
+            assert_eq!(drawn(&fb), 18 * 10, "{pct}%");
+            assert!((0..HEIGHT).all(|y| (0..WIDTH).all(|x| inside(&r, x, y) || fb.get(x, y) == Ink::Blue)));
         }
-        // the widest label, icon (16 + its white plate) included, fits
-        assert!(text_width(&SMALL_FONT, "100%") + 3 + 16 + 1 + 2 < r.size.width as i32);
         assert_ne!(draw(87).as_bytes(), draw(30).as_bytes(), "battery level");
         assert!(count(&draw(10), Ink::Red) > 3, "low battery is red");
         assert_eq!(count(&draw(90), Ink::Red), 0);
+    }
+
+    #[test]
+    fn the_battery_warning_takes_the_boxes_place_and_fits() {
+        let r = low_battery_rect();
+        let (e, w) = (events_rect(), weather_rect());
+        assert_eq!((r.top_left, r.bottom_right()), (e.top_left, w.bottom_right()));
+        assert!(r.size.width * r.size.height * 5 < WIDTH * HEIGHT, "under 20 % of the screen");
+        let mut fb = FrameBuffer::new(Ink::Green);
+        draw_low_battery(&mut fb);
+        untouched_outside(&fb, &r);
+        let count = |ink| (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) == ink).count();
+        assert!(count(Ink::Red) > 300 && count(Ink::Black) > 300, "red battery and title, black line");
+        let text = text_width(&SMALL_FONT, "Photos, weather and calendar update again once it is charged");
+        assert!(64 + 6 + 24 + text + 2 * PAD < r.size.width as i32, "the text fits beside the icon");
     }
 
     #[test]
