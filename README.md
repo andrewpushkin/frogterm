@@ -18,8 +18,11 @@ Spectra 6 panel) that turns it into a family photo frame:
   one of them from the newest 300), with the date it was taken in its
   top-right corner,
 - **today's events** from Google Calendar (tomorrow's once today is done),
-- the **weather** now and in +2, +4 … +12 hours (rain chance, or the UV index when high;
-  48 hours are fetched, so offline updates show their own next 12 hours),
+- the **weather** now, in +2 and in +6 hours (rain chance, or the UV index when high;
+  48 hours are fetched, so offline updates show their own next hours),
+- optionally the **card spending** of one or two people (the next debit, that
+  without installments, the 3 latest purchases; Cal for now, see
+  `config.example.toml`),
 - **room temperature** and **battery level**.
 
 It updates three times a day (06:00, 13:30 and 18:15; `update_times`) and
