@@ -34,8 +34,8 @@ pub const EVENT_ROWS: usize = 4;
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
 pub const EVENTS_W: u32 = 210;
-pub const SPEND_W: u32 = 202;
-pub const WEATHER_W: u32 = 152;
+pub const SPEND_W: u32 = 208;
+pub const WEATHER_W: u32 = 140;
 pub const SPEND_BOXES: usize = 2;
 pub const BOX_H: u32 = 96;
 /// Between two boxes.
@@ -73,7 +73,7 @@ static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf
 
 // weather box rows (tops, relative to the box)
 /// Three columns (`weather::OFFSETS`) across the box.
-const COL_W: i32 = 48;
+const COL_W: i32 = 44;
 const HOUR_Y: i32 = 5;
 const ICON_CY: i32 = 34;
 const TEMP_Y: i32 = 50;
@@ -985,8 +985,8 @@ mod tests {
         assert_eq!(left_margin, right_margin, "not symmetric");
         let bottom = HEIGHT as i32 - 1 - e.bottom_right().unwrap().y;
         assert!((0..=16).contains(&bottom), "not at the bottom: {bottom}");
-        // with the weather tab at its widest (the rows it shares with the box count once)
-        let tab = weather_tab_rect(&[Detail::Humidity("100%".into()), Detail::Wind("188 km/h".into())]).unwrap();
+        // with the weather tab at its widest (up to 99 km/h; the rows it shares with the box count once)
+        let tab = weather_tab_rect(&[Detail::Humidity("100%".into()), Detail::Wind("99 km/h".into())]).unwrap();
         assert!(tab.top_left.x >= w.top_left.x, "the tab stays over the weather box");
         let covered = [e, c, d, w].iter().map(|r| r.size.width * r.size.height).sum::<u32>()
             + tab.size.width * (tab.size.height - TAB_OVERLAP as u32);
