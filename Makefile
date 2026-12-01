@@ -75,7 +75,7 @@ flash: firmware
 # device checks it and keeps its own settings if it cannot run on it
 settings:
 	@[ -f "$(CONFIG)" ] || { echo "$(CONFIG) not found: cp config.example.toml config.toml and edit it"; exit 2; }
-	@$(FIND_PORT); $(DOCKER_DEV) python3 tools/console.py --port $$port settings "$(CONFIG)" $(if $(SECS),--secs $(SECS))
+	@$(FIND_PORT); $(DOCKER_DEV) python3 tools/console.py --port $$port settings "$(CONFIG)" $(if $(SECS),--secs $(SECS)) $(if $(RESET),--reset)
 
 monitor:
 	@$(FIND_PORT); $(DOCKER_DEV) espflash monitor --chip esp32s3 --port $$port --elf $(ELF)
@@ -118,7 +118,7 @@ clean:
 help:
 	@echo "make            build the firmware -> build/frogterm.bin (in Docker)"
 	@echo "make flash      flash the reTerminal [USBIPD_BUSID=<id>] [PORT=/dev/ttyACM0] [FEATURES=bars]"
-	@echo "make settings   copy $(CONFIG) into the device's settings at its next wake (serial port; no flash, no reset)"
+	@echo "make settings   copy $(CONFIG) into the device's settings at its next wake (serial port; no flash; RESET=1: reset it to wake it now)"
 	@echo "                hold green 10 s on the device: settings page on its Wi-Fi frogterm-setup"
 	@echo "make monitor    serial log of the reTerminal"
 	@echo "make press      BUTTON=green|next|previous|'hold green'|'hold next': reset + that button, then the log"
