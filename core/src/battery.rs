@@ -32,6 +32,27 @@ pub fn percent(mv: u32) -> u8 {
     100
 }
 
+/// SY6974B charger (I2C 0x6B, on E1002 boards from V1.2; older ones have a
+/// charger without I2C): its status register REG08 says if it charges.
+pub const CHARGER_ADDR: u8 = 0x6B;
+pub const CHARGER_STATUS_REG: u8 = 0x08;
+
+/// REG08 bits 4:3 (CHRG_STAT): 1 pre-charge, 2 fast charge = charging;
+/// 0 not charging (no power), 3 done (full).
+pub fn charging(status: u8) -> bool {
+    matches!((status >> 3) & 0b11, 1 | 2)
+}
+
+/// The level shown: while charging the cell reads higher than it holds, so
+/// 100 % only once the charger says it is done.
+pub fn shown_percent(mv: u32, charging: bool) -> u8 {
+    if charging {
+        percent(mv).min(99)
+    } else {
+        percent(mv)
+    }
+}
+
 /// Below this an e-paper refresh risks a brown-out half way: skip the update.
 pub const MIN_UPDATE_MV: u32 = 3450;
 
@@ -63,6 +84,22 @@ mod tests {
             assert!(p >= last, "not monotonic at {mv}");
             last = p;
         }
+    }
+
+    #[test]
+    fn charger_status_says_if_it_charges() {
+        assert!(!charging(0b000_00_100), "power good, not charging");
+        assert!(charging(0b001_01_100), "pre-charge");
+        assert!(charging(0b001_10_100), "fast charge");
+        assert!(!charging(0b001_11_100), "done");
+        assert!(!charging(0), "no power");
+    }
+
+    #[test]
+    fn full_only_when_the_charger_is_done() {
+        assert_eq!(shown_percent(4150, true), 99);
+        assert_eq!(shown_percent(4150, false), 100);
+        assert_eq!(shown_percent(3750, true), 50);
     }
 
     #[test]
