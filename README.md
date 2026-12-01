@@ -317,10 +317,12 @@ in the space that was free.
 | on | busy: working (Wi-Fi sync, downloads, drawing) or the panel rests after a refresh (3 min); presses are ignored |
 | off | ready: a press is done right away |
 
-- **Green button**: always syncs over Wi-Fi: downloads new photos, the
-  weather and today's and tomorrow's events, and shows the first new photo.
-  New photos replace only the stored ones that were already on the screen
-  (and fill empty slots up to `photo_batch`); photos not shown yet stay. The LED is on from the moment the device wakes until it is
+- **Green button**: always syncs over Wi-Fi: the weather and today's and
+  tomorrow's events, then a stored photo not shown yet (the first new photo
+  only when every stored one was already on the screen). New photos replace
+  only the stored ones that were already on the screen (and fill empty
+  slots up to `photo_batch`); photos not shown yet stay. Which photos were
+  shown is kept in flash (NVS). The LED is on from the moment the device wakes until it is
   ready again; the panel rests 3 minutes between refreshes (E Ink care). A
   press while the LED is on gets three short pips and is ignored. The final
   beep comes when the LED goes off.

@@ -2,8 +2,9 @@
 //!
 //! The daily update shows a photo not seen yet; only when every stored photo
 //! has been seen (also by browsing with the side buttons) does it download new
-//! ones. A sync (also the green button) replaces only the photos already
-//! seen: the others stay to be shown.
+//! ones. A sync (also the green button) shows a stored photo not seen yet
+//! (a new one only when every one was seen) and replaces only the photos
+//! already seen: the others stay to be shown. The set is kept in NVS.
 
 /// Bit `i` set = stored photo `i` was shown. Batches have at most 20 photos.
 pub type Seen = u32;
