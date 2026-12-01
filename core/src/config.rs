@@ -318,6 +318,10 @@ pub struct Config {
     /// The calendar and weather boxes over the photo (default on; a long
     /// press of left turns them on or off).
     pub show_boxes: bool,
+    /// Cal (cal-online.co.il) login, both or neither: the credit cards'
+    /// spending over the events box (`cards`).
+    pub cal_username: Option<String>,
+    pub cal_password: Option<String>,
 }
 
 fn default_times() -> Vec<String> {
@@ -375,6 +379,8 @@ impl Config {
             timezone: text("timezone")?.unwrap_or_else(|| crate::tz::ISRAEL.to_string()),
             auto_update: boolean("auto_update")?.unwrap_or(true),
             show_boxes: boolean("show_boxes")?.unwrap_or(true),
+            cal_username: text("cal_username")?,
+            cal_password: text("cal_password")?,
         };
         c.check()?;
         Ok(c)
@@ -422,6 +428,10 @@ impl Config {
         if c.latitude.is_some() != c.longitude.is_some() {
             bail!("set both latitude and longitude, or neither");
         }
+        let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if set(&c.cal_username) != set(&c.cal_password) {
+            bail!("set both cal_username and cal_password, or neither");
+        }
         Ok(())
     }
 
@@ -447,6 +457,14 @@ impl Config {
     }
 
     /// Fixed coordinates, if the config pins them.
+    /// The Cal user name and password, when set.
+    pub fn cal_login(&self) -> Option<(&str, &str)> {
+        match (self.cal_username.as_deref(), self.cal_password.as_deref()) {
+            (Some(u), Some(p)) if !u.trim().is_empty() && !p.trim().is_empty() => Some((u.trim(), p)),
+            _ => None,
+        }
+    }
+
     pub fn coordinates(&self) -> Option<(f64, f64)> {
         self.latitude.zip(self.longitude)
     }
@@ -593,6 +611,17 @@ mod tests {
             "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\nwifi_ssid = \"home\"\nwifi_password = \"pw\"\n",
         );
         assert!(c.is_ok());
+    }
+
+    #[test]
+    fn the_cal_login_is_optional_and_needs_both_values() {
+        let base = "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
+        assert_eq!(Config::parse(base).unwrap().cal_login(), None);
+        let c = Config::parse(&format!("{base}cal_username = \"me\"\ncal_password = \"p:w d\"\n")).unwrap();
+        assert_eq!(c.cal_login(), Some(("me", "p:w d")));
+        assert!(Config::parse(&format!("{base}cal_username = \"me\"\n")).is_err());
+        assert!(Config::parse(&format!("{base}cal_username = \"me\"\ncal_password = \"\"\n")).is_err());
+        assert_eq!(Config::parse(&format!("{base}cal_username = \"\"\ncal_password = \"\"\n")).unwrap().cal_login(), None);
     }
 
     #[test]
