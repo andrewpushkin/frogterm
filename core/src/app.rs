@@ -110,10 +110,14 @@ pub const UPDATE_NOTICE_SECS: i64 = 24 * 3600;
 
 /// A firmware version that did not run before: noted with the time (once
 /// the time is known) for the update line; flashed `by_cable`, noted without
-/// one. True if it is new.
+/// one (and none left from before: local builds share the version number of
+/// the last published one). True if the state changed.
 pub fn note_firmware(state: &mut State, firmware: &str, now: Option<i64>, by_cable: bool) -> bool {
-    if firmware.is_empty() || state.firmware == firmware {
+    if firmware.is_empty() {
         return false;
+    }
+    if state.firmware == firmware {
+        return by_cable && state.updated_at.take().is_some();
     }
     let updated_at = match (by_cable, now) {
         (true, _) => None,
@@ -1537,6 +1541,15 @@ mod tests {
         assert!(note_firmware(&mut st, "113", Some(UPDATED + 60), true));
         assert_eq!((st.firmware.as_str(), st.updated_at), ("113", None), "noted, no line (also not the last update's)");
         assert_eq!(update_notice(&st, UPDATED + 120), None);
+        // the same version (a local build) flashed by cable over an announced one
+        let mut st = State { firmware: "121".into(), updated_at: Some(UPDATED), ..State::default() };
+        assert!(note_firmware(&mut st, "121", Some(UPDATED + 60), true));
+        assert_eq!(st.updated_at, None);
+        assert!(!note_firmware(&mut st, "121", Some(UPDATED + 120), true), "nothing more to change");
+        // an update over Wi-Fi to the same version leaves its line alone
+        let mut st = State { firmware: "121".into(), updated_at: Some(UPDATED), ..State::default() };
+        assert!(!note_firmware(&mut st, "121", Some(UPDATED + 60), false));
+        assert_eq!(st.updated_at, Some(UPDATED));
     }
 
     #[test]
