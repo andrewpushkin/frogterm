@@ -535,6 +535,13 @@ fn log_heap(stage: &str) {
     }
 }
 
+/// The least stack the current thread has had left so far.
+fn log_stack(stage: &str) {
+    // SAFETY: null = the calling task
+    let left = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(std::ptr::null_mut()) };
+    log::info!("stack @{stage}: at least {left} bytes were left (of {BG_STACK})");
+}
+
 fn unix_now() -> Option<i64> {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
     (t > 1_700_000_000).then_some(t) // the clock was set (after Nov 2023)
@@ -549,8 +556,18 @@ fn online(cfg: &Config, net: &mut Net, now: i64, batch: u8, stored_list: Option<
     // background while we do the photos
     let (forecast, accounts, events, batch) = std::thread::scope(|s| -> Result<_> {
         let spawn = |name: &str| std::thread::Builder::new().name(name.into()).stack_size(BG_STACK);
-        let weather = spawn("weather").spawn_scoped(s, || (fetch_weather(cfg), fetch_accounts(cfg, today)))?;
-        let calendars = spawn("calendars").spawn_scoped(s, || fetch_calendars(cfg, today))?;
+        let weather = spawn("weather").spawn_scoped(s, || {
+            let forecast = fetch_weather(cfg);
+            log_stack("weather");
+            let accounts = fetch_accounts(cfg, today);
+            log_stack("weather + spending");
+            (forecast, accounts)
+        })?;
+        let calendars = spawn("calendars").spawn_scoped(s, || {
+            let events = fetch_calendars(cfg, today);
+            log_stack("calendars");
+            events
+        })?;
         let screens = if batch > 0 {
             let t = std::time::Instant::now();
             let mut list = photo_list(cfg, net, &mut store, now, stored_list)?;
