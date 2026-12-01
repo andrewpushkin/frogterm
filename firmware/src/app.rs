@@ -635,13 +635,12 @@ impl spend::Http for JsonHttp {
     }
 }
 
-/// A random UUID (`8-4-4-4-12` hex) from the hardware RNG, for logins that
-/// want a device id.
+/// A random UUID (`8-4-4-4-12` hex), for logins that want a device id.
 fn uuid() -> String {
-    let mut b = [0u8; 16];
-    // SAFETY: fills exactly the 16 bytes of `b`
-    unsafe { esp_idf_svc::sys::esp_fill_random(b.as_mut_ptr().cast(), b.len()) };
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    use std::hash::{BuildHasher, RandomState};
+    // std seeds RandomState from the hardware RNG (esp_fill_random), as for the photos
+    let half = |i: u8| u128::from(RandomState::new().hash_one(i));
+    let h = format!("{:032x}", half(0) << 64 | half(1));
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 

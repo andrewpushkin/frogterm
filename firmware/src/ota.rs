@@ -186,8 +186,7 @@ pub fn auto_update(net: &mut Net, nvs: &EspNvs<NvsDefault>) -> bool {
 /// Restarts the chip (into a firmware just installed, or a settings mode).
 pub fn restart() -> ! {
     log::info!("restarting");
-    // SAFETY: plain ESP-IDF restart
-    unsafe { sys::esp_restart() }
+    esp_idf_svc::hal::reset::restart()
 }
 
 fn update_from_site(net: &mut Net, nvs: &EspNvs<NvsDefault>) -> Result<Option<String>> {

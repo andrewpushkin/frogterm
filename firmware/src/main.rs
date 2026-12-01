@@ -13,6 +13,8 @@ mod settings;
 mod sleep;
 mod store;
 
+use esp_idf_svc::hal::task::thread::{MallocCap, ThreadSpawnConfiguration};
+
 fn main() {
     esp_idf_svc::sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
@@ -25,18 +27,14 @@ fn main() {
 /// their stacks from PSRAM; internal RAM stays free for Wi-Fi and drivers.
 /// Such threads must not touch flash (see `spawn_with_internal_stack`).
 fn stacks_in_psram() {
-    set_stack_caps(esp_idf_svc::sys::MALLOC_CAP_SPIRAM | esp_idf_svc::sys::MALLOC_CAP_8BIT);
+    set_stack_memory(MallocCap::Spiram);
 }
 
-fn set_stack_caps(caps: u32) {
-    use esp_idf_svc::sys;
-    unsafe {
-        let mut cfg = sys::esp_pthread_get_default_config();
-        cfg.stack_alloc_caps = caps;
-        cfg.inherit_cfg = true;
-        if sys::esp_pthread_set_cfg(&cfg) != sys::ESP_OK {
-            log::warn!("could not set thread stack memory");
-        }
+/// Where new threads' stacks go: PSRAM or internal RAM.
+fn set_stack_memory(memory: MallocCap) {
+    let cfg = ThreadSpawnConfiguration { stack_alloc_caps: memory | MallocCap::Cap8bit, inherit: true, ..Default::default() };
+    if cfg.set().is_err() {
+        log::warn!("could not set thread stack memory");
     }
 }
 
@@ -47,8 +45,7 @@ pub fn spawn_with_internal_stack<T: Send + 'static>(
     stack: usize,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
-    use esp_idf_svc::sys;
-    set_stack_caps(sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT);
+    set_stack_memory(MallocCap::Internal);
     let handle = std::thread::Builder::new().name(name.into()).stack_size(stack).spawn(f);
     stacks_in_psram();
     handle

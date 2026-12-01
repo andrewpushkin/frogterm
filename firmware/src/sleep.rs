@@ -3,7 +3,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::OnceLock;
+use std::time::Instant;
 
+use esp_idf_svc::hal::reset::{ResetReason, WakeupReason};
 use esp_idf_svc::sys;
 use frogterm_core::app;
 pub use frogterm_core::app::Wake;
@@ -14,10 +17,10 @@ use frogterm_core::buttons::{self, Gesture, HoldSound, HoldSounds, Holds, Press}
 pub const BUTTON_GPIOS: [i32; 3] = [buttons::ALL[0].1 as i32, buttons::ALL[1].1 as i32, buttons::ALL[2].1 as i32];
 
 pub fn wake_cause() -> Wake {
-    #[allow(non_upper_case_globals)]
-    match unsafe { sys::esp_sleep_get_wakeup_cause() } {
-        sys::esp_sleep_source_t_ESP_SLEEP_WAKEUP_TIMER => Wake::Timer,
-        sys::esp_sleep_source_t_ESP_SLEEP_WAKEUP_EXT1 => {
+    match WakeupReason::get() {
+        WakeupReason::Timer => Wake::Timer,
+        WakeupReason::Button => {
+            // SAFETY: a plain getter (no safe wrapper): the pins that woke it
             let mask = unsafe { sys::esp_sleep_get_ext1_wakeup_status() };
             buttons::press_from_pins(mask).map_or(Wake::PowerOn, Wake::Button)
         }
@@ -43,19 +46,18 @@ pub fn buttons_to_gpio() {
 /// A real power-on (or a reset from the USB port), not one of the
 /// firmware's own restarts (an update, a switch of settings mode).
 pub fn power_on_reset() -> bool {
-    unsafe { sys::esp_reset_reason() == sys::esp_reset_reason_t_ESP_RST_POWERON }
+    ResetReason::get() == ResetReason::PowerOn
 }
 
 /// Why the chip restarted, if it was a crash (panic, watchdog, brownout)
 /// rather than a power-on or a wake from deep sleep.
 pub fn crash_reset() -> Option<&'static str> {
-    #[allow(non_upper_case_globals)]
-    match unsafe { sys::esp_reset_reason() } {
-        sys::esp_reset_reason_t_ESP_RST_PANIC => Some("panic"),
-        sys::esp_reset_reason_t_ESP_RST_INT_WDT => Some("interrupt watchdog"),
-        sys::esp_reset_reason_t_ESP_RST_TASK_WDT => Some("task watchdog"),
-        sys::esp_reset_reason_t_ESP_RST_WDT => Some("watchdog"),
-        sys::esp_reset_reason_t_ESP_RST_BROWNOUT => Some("brownout"),
+    match ResetReason::get() {
+        ResetReason::Panic => Some("panic"),
+        ResetReason::InterruptWatchdog => Some("interrupt watchdog"),
+        ResetReason::TaskWatchdog => Some("task watchdog"),
+        ResetReason::Watchdog => Some("watchdog"),
+        ResetReason::Brownout => Some("brownout"),
         _ => None,
     }
 }
@@ -79,9 +81,11 @@ fn levels() -> [bool; 3] {
     [real[0] || typed[0], real[1] || typed[1], real[2] || typed[2]]
 }
 
-/// Milliseconds since boot.
+/// Milliseconds since the first call (only differences are used: how long a
+/// button is held, the time since a request).
 pub fn ms() -> u64 {
-    (unsafe { sys::esp_timer_get_time() } / 1000) as u64
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// What the button that woke the chip does: let go already or later, a
