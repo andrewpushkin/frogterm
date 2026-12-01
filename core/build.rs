@@ -10,7 +10,7 @@ const FONT: &str = "fonts/Rubik-wght.ttf";
 /// Regular, not bold, like the Helvetica Regular it is drawn beside (`text::draw_with_latin`).
 const WEIGHT: f32 = 400.0;
 /// Line height in pixels (ascent + descent).
-const SIZE_PX: f32 = 18.0;
+const SIZE_PX: f32 = 23.0;
 
 /// Latin, Latin-1, Cyrillic (Russian, Ukrainian), Hebrew and common punctuation.
 fn chars() -> impl Iterator<Item = char> {

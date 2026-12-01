@@ -34,12 +34,12 @@ pub const EVENT_ROWS: usize = 4;
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
 pub const EVENTS_W: u32 = 218;
-pub const SPEND_W: u32 = 189;
-pub const WEATHER_W: u32 = 170;
+pub const SPEND_W: u32 = 190;
+pub const WEATHER_W: u32 = 180;
 pub const SPEND_BOXES: usize = 2;
-pub const BOX_H: u32 = 96;
+pub const BOX_H: u32 = 95;
 /// Between two boxes.
-const BOX_GAP: u32 = 6;
+const BOX_GAP: u32 = 2;
 const MARGIN: u32 = 8;
 const PAD: i32 = 8;
 
@@ -69,16 +69,18 @@ pub struct EventsInfo<'a> {
 
 static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB12_tf>();
 /// The rows' times and labels: like the titles, not bold.
-static ROW_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR12_tf>();
+static ROW_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
 static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB10_tf>();
 static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf>();
 
 // weather box rows (tops, relative to the box)
-/// Three columns (`weather::OFFSETS`) across the box.
-const COL_W: i32 = 44;
-/// The first column, wider: the time of the sync over outdoor / room
-/// temperature, e.g. "16/22°".
-const NOW_W: i32 = 78;
+/// The three columns (`weather::OFFSETS`): the first one's middle, then the
+/// same step between all of them (the icons evenly apart).
+const FIRST_CX: i32 = 36;
+const COL_STEP: i32 = 60;
+/// The first column's text (outdoor / room, e.g. "16/22°") keeps this far
+/// from the box's left edge.
+const EDGE: i32 = 3;
 const HOUR_Y: i32 = 5;
 const ICON_CY: i32 = 34;
 const TEMP_Y: i32 = 50;
@@ -87,10 +89,13 @@ const RAIN_Y: i32 = 75;
 /// The baseline of the header's texts (date, names, amounts, sun times).
 const HEADER_BASE: i32 = 16;
 const RULE_Y: i32 = 20;
-/// The rows: big text (the events' font, `ASCENT` to its baseline) set
-/// close, the line's height apart.
-const ROW_Y: i32 = 22;
-const ROW_H: i32 = 18;
+/// The rows' baselines: the first one, then `ROW_H` apart. Their text is
+/// big (capitals 14 px) and set close: from `TEXT_TOP` above the baseline,
+/// `TEXT_H` tall (to below the descenders).
+const ROW_BASE: i32 = 36;
+const ROW_H: i32 = 17;
+const TEXT_TOP: i32 = 15;
+const TEXT_H: i32 = 20;
 
 /// From this UV index on (WHO: "high") the UV is shown when it does not rain.
 pub const UV_HIGH: f32 = 6.0;
@@ -290,11 +295,8 @@ pub fn draw_weather_box<'s>(
         pen.text(&mut t, &TITLE_FONT, "no weather", mid, HorizontalAlignment::Center, Ink::Black);
         return;
     };
-    let widths = [NOW_W, COL_W, COL_W];
-    let mut x = o.x + (r.size.width as i32 - widths.iter().sum::<i32>()) / 2;
-    for (i, (s, w)) in slots.zip(widths).enumerate() {
-        let cx = x + w / 2;
-        x += w;
+    for (i, s) in slots.enumerate() {
+        let cx = o.x + FIRST_CX + COL_STEP * i as i32;
         let at = |y: i32| Point::new(cx, o.y + y);
         let c = HorizontalAlignment::Center;
         let degrees = |t: f32| t.round() as i32;
@@ -309,7 +311,9 @@ pub fn draw_weather_box<'s>(
         };
         pen.text(&mut t, &SMALL_FONT, &label, at(HOUR_Y), c, Ink::Black);
         draw_icon(&mut t, s.icon, at(ICON_CY), (!s.is_day).then_some(s.moon));
-        pen.text(&mut t, &TEMP_FONT, &temp, at(TEMP_Y), c, Ink::Black);
+        // a wide first temperature ("16/22°") moves right, off the edge
+        let temp_x = if i == 0 { cx.max(o.x + EDGE + text_width(&TEMP_FONT, &temp) / 2) } else { cx };
+        pen.text(&mut t, &TEMP_FONT, &temp, Point::new(temp_x, o.y + TEMP_Y), c, Ink::Black);
         if let Some((label, ink)) = rain_or_uv(s) {
             pen.text(&mut t, &SMALL_FONT, &label, at(RAIN_Y), c, ink);
         }
@@ -346,11 +350,11 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
 
     let events = match info.events {
         None => {
-            pen.text(&mut t, &TITLE_FONT, "calendar unavailable", at(PAD, ROW_Y + 8), HorizontalAlignment::Left, Ink::Black);
+            pen.text_on(&mut t, &TITLE_FONT, "calendar unavailable", at(PAD, ROW_BASE + 8), HorizontalAlignment::Left, Ink::Black);
             return;
         }
         Some([]) => {
-            pen.text(&mut t, &TITLE_FONT, "No more events today", at(PAD, ROW_Y + 8), HorizontalAlignment::Left, Ink::Black);
+            pen.text_on(&mut t, &TITLE_FONT, "No more events today", at(PAD, ROW_BASE + 8), HorizontalAlignment::Left, Ink::Black);
             return;
         }
         Some(e) => e,
@@ -359,18 +363,18 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let title_x = PAD + text_width(&ROW_FONT, "00:00-00:00") + 6;
     let shown = if events.len() > EVENT_ROWS { EVENT_ROWS - 1 } else { events.len() };
     for (i, e) in events.iter().take(shown).enumerate() {
-        let y = ROW_Y + ROW_H * i as i32;
+        let base = ROW_BASE + ROW_H * i as i32;
         let time = event_time_label(e);
         let ink = if e.start.is_some() { Ink::Black } else { Ink::Red };
-        pen.text_on(&mut t, &ROW_FONT, &time, at(PAD, y + ASCENT), HorizontalAlignment::Left, ink);
+        pen.text_on(&mut t, &ROW_FONT, &time, at(PAD, base), HorizontalAlignment::Left, ink);
         // titles are clipped at the box edge
-        let row = Rectangle::new(at(title_x, y), Size::new(r.size.width - title_x as u32 - PAD as u32, ROW_H as u32));
-        pen.row(&mut t.clipped(&row), &e.title, at(title_x, y + ASCENT), Ink::Black);
+        let row = Rectangle::new(at(title_x, base - TEXT_TOP), Size::new(r.size.width - title_x as u32 - PAD as u32, TEXT_H as u32));
+        pen.row(&mut t.clipped(&row), &e.title, at(title_x, base), Ink::Black);
     }
     if shown < events.len() {
-        let y = ROW_Y + ROW_H * shown as i32;
+        let base = ROW_BASE + ROW_H * shown as i32;
         let more = format!("+{} more", events.len() - shown);
-        pen.text_on(&mut t, &ROW_FONT, &more, at(title_x, y + ASCENT), HorizontalAlignment::Left, Ink::Blue);
+        pen.text_on(&mut t, &ROW_FONT, &more, at(title_x, base), HorizontalAlignment::Left, Ink::Blue);
     }
 }
 
@@ -559,11 +563,12 @@ pub fn draw_spend_box(fb: &mut FrameBuffer, r: &Rectangle, name: &str, spend: Op
     let (x, right) = (PAD, r.size.width as i32 - PAD);
     let _ = Line::new(at(x, RULE_Y), at(right, RULE_Y)).into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1)).draw(&mut t);
     // texts clipped to their place in the box
-    let cell = |x: i32, y: i32, w: i32| Rectangle::new(at(x - 1, y - 1), Size::new(w.max(0) as u32 + 2, ROW_H as u32 + 2));
+    let cell =
+        |x: i32, base: i32, w: i32| Rectangle::new(at(x - 1, base - TEXT_TOP - 1), Size::new(w.max(0) as u32 + 2, TEXT_H as u32 + 2));
     // the name in blue in the events header's title font ("Tomorrow"); one
     // in another script in the events' font, about as big
     let title = |t: &mut Clipped<FrameBuffer>, w: i32| {
-        let mut t = t.clipped(&cell(x, HEADER_BASE - ASCENT, w));
+        let mut t = t.clipped(&cell(x, HEADER_BASE, w));
         if name.chars().all(|c| u32::from(c) < 0x100) {
             pen.text_on(&mut t, &TITLE_FONT, name, at(x, HEADER_BASE), HorizontalAlignment::Left, Ink::Blue);
         } else {
@@ -572,7 +577,7 @@ pub fn draw_spend_box(fb: &mut FrameBuffer, r: &Rectangle, name: &str, spend: Op
     };
     let Some(s) = spend else {
         title(&mut t, right - x);
-        pen.text_on(&mut t, &ROW_FONT, "unavailable", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
+        pen.text_on(&mut t, &ROW_FONT, "unavailable", at(x, ROW_BASE), HorizontalAlignment::Left, Ink::Black);
         return;
     };
     // the name, and the next debit at the right
@@ -582,19 +587,19 @@ pub fn draw_spend_box(fb: &mut FrameBuffer, r: &Rectangle, name: &str, spend: Op
     title(&mut t, right - total_w - 6 - x);
     // the debit without installments
     let rest = shekels(s.without_installments());
-    pen.text_on(&mut t, &ROW_FONT, "w/o inst.", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
-    pen.row(&mut t, &rest, at(right - row_width(&rest), ROW_Y + ASCENT), Ink::Black);
+    pen.text_on(&mut t, &ROW_FONT, "w/o inst.", at(x, ROW_BASE), HorizontalAlignment::Left, Ink::Black);
+    pen.row(&mut t, &rest, at(right - row_width(&rest), ROW_BASE), Ink::Black);
     // the latest purchases: amounts at the left edge, the merchants after the widest
     let amounts: Vec<String> = s.last.iter().map(|p| shekels(p.amount)).collect();
     let amount_w = amounts.iter().map(|a| row_width(a)).max().unwrap_or(0);
     for (k, (p, amount)) in s.last.iter().zip(&amounts).enumerate() {
-        let y = ROW_Y + ROW_H * (k as i32 + 1);
-        pen.row(&mut t, amount, at(x, y + ASCENT), Ink::Black);
+        let base = ROW_BASE + ROW_H * (k as i32 + 1);
+        pen.row(&mut t, amount, at(x, base), Ink::Black);
         // a Hebrew name too long for its place loses its end, not its start
         let mx = x + amount_w + 6;
         let w = row_width(&p.merchant);
         let from = if w > right - mx && is_rtl(&p.merchant) { right - w } else { mx };
-        pen.row(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(from, y + ASCENT), Ink::Black);
+        pen.row(&mut t.clipped(&cell(mx, base, right - mx)), &p.merchant, at(from, base), Ink::Black);
     }
 }
 
@@ -1082,6 +1087,18 @@ mod tests {
     }
 
     #[test]
+    fn four_rows_of_big_text_fit_under_the_header() {
+        const LAST_BOTTOM: i32 = ROW_BASE + ROW_H * (EVENT_ROWS as i32 - 1) + (TEXT_H - TEXT_TOP);
+        const { assert!(LAST_BOTTOM <= BOX_H as i32 - 2, "the last row ends below the box") };
+        const { assert!(ROW_BASE - TEXT_TOP > RULE_Y, "the first row starts above the rule") };
+        // the text is as tall as it looks: Helvetica's capitals and the events' font's
+        let cap = |f: &FontRenderer| {
+            -f.get_rendered_dimensions("H", Point::zero(), VerticalPosition::Baseline).unwrap().bounding_box.unwrap().top_left.y
+        };
+        assert!(cap(&ROW_FONT) <= TEXT_TOP && ASCENT <= TEXT_TOP + 4);
+    }
+
+    #[test]
     fn the_events_header_fits_at_its_widest() {
         // the date on the left; right to left (see `draw_events_box`) the
         // sunset and sunrise (time, 1, glyph 11, `SUN_GAP` each), 4 px apart
@@ -1362,8 +1379,12 @@ mod tests {
         }
         assert_ne!(draw((Some(16.0), Some(22.0)), None).as_bytes(), draw((Some(16.0), Some(23.0)), None).as_bytes(), "room");
         assert_ne!(draw((None, None), Some((21, 30))).as_bytes(), draw((None, None), Some((21, 31))).as_bytes(), "sync time");
-        // the time and "16/22" fit the column at their widest
-        assert!(text_width(&TEMP_FONT, "-10/30°") <= NOW_W && text_width(&SMALL_FONT, "23:59") <= NOW_W);
+        // the icons evenly apart, the last column inside the box; "16/22°"
+        // (moved off the edge) clear of the next column's temperature
+        let last = FIRST_CX + 2 * COL_STEP;
+        assert!(last + text_width(&TEMP_FONT, "-10°") / 2 + 2 <= WEATHER_W as i32 && last + ICON_SIZE as i32 / 2 < WEATHER_W as i32);
+        let first_end = EDGE + text_width(&TEMP_FONT, "16/22°");
+        assert!(first_end + 4 <= FIRST_CX + COL_STEP - text_width(&TEMP_FONT, "16°") / 2, "{first_end}");
     }
 
     #[test]
