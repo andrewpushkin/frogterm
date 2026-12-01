@@ -350,6 +350,7 @@ impl Emulated {
             panel_rest: self.panel_rest,
             show_boxes: cfg.show_boxes,
             firmware: "",
+            by_cable: false,
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c, charging: self.charging };
         f(self, &rules, readings)

@@ -101,22 +101,28 @@ pub struct Config<'a> {
     pub show_boxes: bool,
     /// The running firmware's version ("" for none: the emulator).
     pub firmware: &'a str,
+    /// It was flashed by cable (not updated over Wi-Fi): no update line.
+    pub by_cable: bool,
 }
 
 /// How long the screen says that the firmware was updated.
 pub const UPDATE_NOTICE_SECS: i64 = 24 * 3600;
 
 /// A firmware version that did not run before: noted with the time (once
-/// the time is known). True if it is new.
-pub fn note_firmware(state: &mut State, firmware: &str, now: Option<i64>) -> bool {
-    match now {
-        Some(now) if !firmware.is_empty() && state.firmware != firmware => {
-            state.firmware = firmware.to_string();
-            state.updated_at = Some(now);
-            true
-        }
-        _ => false,
+/// the time is known) for the update line; flashed `by_cable`, noted without
+/// one. True if it is new.
+pub fn note_firmware(state: &mut State, firmware: &str, now: Option<i64>, by_cable: bool) -> bool {
+    if firmware.is_empty() || state.firmware == firmware {
+        return false;
     }
+    let updated_at = match (by_cable, now) {
+        (true, _) => None,
+        (false, Some(now)) => Some(now),
+        (false, None) => return false,
+    };
+    state.firmware = firmware.to_string();
+    state.updated_at = updated_at;
+    true
 }
 
 /// The line on the screen for 24 h after an update (local time), e.g.
@@ -257,7 +263,7 @@ enum Outcome {
 /// long to deep-sleep (buttons stay armed). The LED is on until the device is
 /// ready for a press again, which the final beep announces.
 pub fn run(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r: Readings) -> u64 {
-    if note_firmware(state, cfg.firmware, r.now.or_else(|| dev.clock())) {
+    if note_firmware(state, cfg.firmware, r.now.or_else(|| dev.clock()), cfg.by_cable) {
         log::info!("firmware {} runs for the first time", cfg.firmware);
         dev.save_state(state);
     }
@@ -1023,6 +1029,7 @@ mod tests {
             panel_rest: true,
             show_boxes: true,
             firmware: "",
+            by_cable: false,
         }
     }
 
@@ -1514,14 +1521,22 @@ mod tests {
     #[test]
     fn a_new_firmware_is_noted_with_its_time() {
         let mut st = State::default();
-        assert!(!note_firmware(&mut st, "112", None), "time unknown: at a later wake");
-        assert!(note_firmware(&mut st, "112", Some(UPDATED)));
+        assert!(!note_firmware(&mut st, "112", None, false), "time unknown: at a later wake");
+        assert!(note_firmware(&mut st, "112", Some(UPDATED), false));
         assert_eq!((st.firmware.as_str(), st.updated_at), ("112", Some(UPDATED)));
-        assert!(!note_firmware(&mut st, "112", Some(UPDATED + 60)), "the same one: nothing new");
+        assert!(!note_firmware(&mut st, "112", Some(UPDATED + 60), false), "the same one: nothing new");
         assert_eq!(st.updated_at, Some(UPDATED));
-        assert!(!note_firmware(&mut st, "", Some(UPDATED + 60)), "no version (the emulator)");
-        assert!(note_firmware(&mut st, "113", Some(UPDATED + 99)));
+        assert!(!note_firmware(&mut st, "", Some(UPDATED + 60), false), "no version (the emulator)");
+        assert!(note_firmware(&mut st, "113", Some(UPDATED + 99), false));
         assert_eq!(st.updated_at, Some(UPDATED + 99));
+    }
+
+    #[test]
+    fn a_firmware_flashed_by_cable_is_not_announced() {
+        let mut st = State { firmware: "112".into(), updated_at: Some(UPDATED), ..State::default() };
+        assert!(note_firmware(&mut st, "113", Some(UPDATED + 60), true));
+        assert_eq!((st.firmware.as_str(), st.updated_at), ("113", None), "noted, no line (also not the last update's)");
+        assert_eq!(update_notice(&st, UPDATED + 120), None);
     }
 
     #[test]

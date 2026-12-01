@@ -24,6 +24,16 @@ pub fn version() -> &'static str {
     tag.trim_start_matches("<frogterm-version:").trim_end_matches('>')
 }
 
+/// This firmware was flashed by cable: it runs from the factory slot (a
+/// cable flash erases otadata), not from an update's slot (ota_0/ota_1).
+pub fn flashed_by_cable() -> bool {
+    // SAFETY: plain ESP-IDF call; the partition table entry is static
+    unsafe {
+        let running = sys::esp_ota_get_running_partition();
+        !running.is_null() && (*running).subtype == sys::esp_partition_subtype_t_ESP_PARTITION_SUBTYPE_APP_FACTORY
+    }
+}
+
 /// This firmware works (it reached a planned deep sleep): keep it. A new
 /// firmware that never gets here is rolled back at the next restart.
 pub fn confirm() {

@@ -116,9 +116,10 @@ impl Nvs {
         let _ = nvs.set_u8("pending_sync", u8::from(s.pending_sync));
         let _ = nvs.set_u8("stock_layout", if s.plain_stock { app::STOCK_LAYOUT } else { 0 });
         let _ = nvs.set_str("fw_version", &s.firmware);
-        if let Some(t) = s.updated_at {
-            let _ = nvs.set_i64("updated_at", t);
-        }
+        let _ = match s.updated_at {
+            Some(t) => nvs.set_i64("updated_at", t),
+            None => nvs.remove("updated_at").map(|_| ()),
+        };
         if let Some(t) = s.last_refresh {
             let _ = nvs.set_i64("refreshed", t);
         }
@@ -423,6 +424,7 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         opacity: cfg.overlay_opacity,
         show_boxes: cfg.show_boxes,
         firmware: crate::ota::version(),
+        by_cable: crate::ota::flashed_by_cable(),
         place: cfg.label(),
         panel_rest: true,
     })
