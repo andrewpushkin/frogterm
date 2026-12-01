@@ -393,6 +393,16 @@ impl Config {
                 .with_context(|| format!("spend{n}_system must be one of: {}", systems.join(", ")))?;
             spend_logins.push(SpendLogin { name: name.unwrap_or_else(|| "Cards".into()), system, user, password });
         }
+        let mut people: Vec<&str> = spend_logins.iter().map(|l| l.name.as_str()).collect();
+        people.sort_unstable();
+        people.dedup();
+        if people.len() > crate::layout::SPEND_BOXES {
+            bail!(
+                "the screen has room for {} people's spending, the spendN_name settings name {}",
+                crate::layout::SPEND_BOXES,
+                people.len()
+            );
+        }
         let c = Config {
             album_url: text("album_url")?.context("album_url is missing")?,
             city: text("city")?.context("city is missing")?,
@@ -479,6 +489,18 @@ impl Config {
     /// The daily update times (validated in `parse`).
     pub fn update_times(&self) -> Vec<(u8, u8)> {
         self.update_times.iter().filter_map(|t| crate::schedule::parse_time(t)).collect()
+    }
+
+    /// The people of the spending logins (`spendN_name`), each once, in the
+    /// settings' order.
+    pub fn spend_people(&self) -> Vec<&str> {
+        let mut people: Vec<&str> = Vec::new();
+        for l in &self.spend_logins {
+            if !people.contains(&l.name.as_str()) {
+                people.push(&l.name);
+            }
+        }
+        people
     }
 
     /// Fixed coordinates, if the config pins them.
@@ -661,6 +683,10 @@ mod tests {
         let c = Config::parse(&format!("{base}{}{}{}", slot(4, "Dana"), slot(1, "Avi"), slot(2, "Dana"))).unwrap();
         let names: Vec<(&str, &str)> = c.spend_logins.iter().map(|l| (l.name.as_str(), l.user.as_str())).collect();
         assert_eq!(names, [("Avi", "u1"), ("Dana", "u2"), ("Dana", "u4")]);
+        assert_eq!(c.spend_people(), ["Avi", "Dana"]);
+        // a box each: two people fit
+        let three = format!("{base}{}{}{}", slot(1, "Avi"), slot(2, "Dana"), slot(3, "Noa"));
+        assert!(format!("{:#}", Config::parse(&three).unwrap_err()).contains("room for 2 people"));
     }
 
     #[test]

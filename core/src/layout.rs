@@ -1,14 +1,15 @@
 //! The boxes drawn over the photo, in a row along the bottom edge: today's
-//! events (left), the card spending (middle, when a login is set) and the
-//! weather (right); together they cover < 20 % of the screen (owner's limit).
+//! events (left), the card spending of each person (middle, when logins are
+//! set) and the weather (right); together they cover < 20 % of the screen
+//! (owner's limit).
 //!
 //! ```text
-//! ┌─────────────────────────┐ ┌───────────────────────┐ ┌─────────────┐
-//! │Wed 25 Nov 06:00 ▲06:21 ⌂22°│ │Dana ₪12,346│Avi  ₪2,310│ │ 06   08   12 │
-//! │08:00  Иврит / Язык (שפה)│ │w/o inst ₪11,111│w/o  ₪2,310│ │ ☼    ☁    ☂  │
-//! │08:45  Математика (חשבון)│ │ ₪100 Bit    │  ₪45 Super │ │ 14°  18°  17°│
-//! │13:00  Акробатика +5 more│ │  ₪29 Pharm  │ ₪120 Fuel  │ │ 0%  10%  70% │
-//! └─────────────────────────┘ └───────────────────────┘ └─────────────┘
+//! ┌──────────────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐
+//! │Wed 25 Nov 06:00 ▲06:21│ │Dana ₪12,346│ │Avi   ₪2,310│ │ 06  08  12 │
+//! │08:00  Иврит (שפה)     │ │w/o i ₪11,111│ │w/o i  ₪2,310│ │ ☼   ☁   ☂  │
+//! │08:45  Математика      │ │₪100 Bit     │ │ ₪45 Super  │ │ 14° 18° 17°│
+//! │13:00  Акробатика +5   │ │ ₪29 Pharm   │ │₪120 Fuel   │ │ 0% 10% 70% │
+//! └──────────────────────┘ └────────────┘ └────────────┘ └────────────┘
 //! ```
 
 use embedded_graphics::prelude::*;
@@ -20,8 +21,8 @@ use u8g2_fonts::FontRenderer;
 use crate::calendar::DayEvent;
 use crate::date::Date;
 use crate::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
-use crate::spend::{shekels, Account};
-use crate::text::{draw_mixed, mixed_width};
+use crate::spend::{shekels, Spend};
+use crate::text::{draw_mixed, is_rtl, mixed_width};
 use crate::weather::{HourSlot, Icon};
 
 /// Icons are drawn inside an `ICON_SIZE`×`ICON_SIZE` square.
@@ -29,11 +30,12 @@ pub const ICON_SIZE: u32 = 28;
 /// Event lines under the header; with more events the last line says "+N more".
 pub const EVENT_ROWS: usize = 4;
 
-/// The boxes along the bottom edge, left to right: events, spending, weather.
-pub const EVENTS_W: u32 = 320;
-pub const WEATHER_W: u32 = 180;
-/// The spending box takes the rest of the width, in the middle.
-pub const SPEND_W: u32 = WIDTH - 2 * MARGIN - EVENTS_W - WEATHER_W - 2 * BOX_GAP;
+/// The boxes along the bottom edge, left to right: events, a spending box
+/// per person (at most `SPEND_BOXES`), weather.
+pub const EVENTS_W: u32 = 288;
+pub const SPEND_W: u32 = 150;
+pub const WEATHER_W: u32 = 178;
+pub const SPEND_BOXES: usize = 2;
 pub const BOX_H: u32 = 96;
 /// Between two boxes.
 const BOX_GAP: u32 = 6;
@@ -55,8 +57,6 @@ pub struct EventsInfo<'a> {
     pub date: &'a str,
     /// Right side of the header, e.g. "Tel Aviv 06:00".
     pub status: &'a str,
-    /// Room temperature from the device's sensor (small house icon).
-    pub room_c: Option<f32>,
     /// `None` = calendar could not be fetched; empty = nothing (left) today.
     pub events: Option<&'a [&'a DayEvent]>,
     /// `events` are tomorrow's: the header says "Tomorrow" instead of the date.
@@ -140,10 +140,15 @@ pub fn events_rect() -> Rectangle {
     Rectangle::new(Point::new(MARGIN as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(EVENTS_W, BOX_H))
 }
 
-/// Bottom-middle box, between the other two.
-pub fn spend_rect() -> Rectangle {
+/// Spending box `i` of `n` (`n` up to `SPEND_BOXES`): side by side, centred
+/// between the events and the weather.
+pub fn spend_rect(i: usize, n: usize) -> Rectangle {
     let e = events_rect();
-    Rectangle::new(Point::new(e.top_left.x + (EVENTS_W + BOX_GAP) as i32, e.top_left.y), Size::new(SPEND_W, BOX_H))
+    let from = e.top_left.x + (EVENTS_W + BOX_GAP) as i32;
+    let room = weather_rect().top_left.x - BOX_GAP as i32 - from;
+    let all = n as i32 * (SPEND_W + BOX_GAP) as i32 - BOX_GAP as i32;
+    let x = from + (room - all) / 2 + i as i32 * (SPEND_W + BOX_GAP) as i32;
+    Rectangle::new(Point::new(x, e.top_left.y), Size::new(SPEND_W, BOX_H))
 }
 
 /// Bottom-right box.
@@ -238,15 +243,8 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let at = |x: i32, y: i32| o + Point::new(x, y);
     let (day, day_ink) = if info.tomorrow { ("Tomorrow", Ink::Blue) } else { (info.date, Ink::Black) };
     pen.text(&mut t, &TITLE_FONT, day, at(PAD, HEADER_Y), HorizontalAlignment::Left, day_ink);
-    // right side, drawn right to left: room temperature, place + time
+    // right side, drawn right to left: sunrise/sunset, place + time
     let mut right = r.size.width as i32 - PAD;
-    if let Some(c) = info.room_c {
-        let label = format!("{}°", c.round() as i32);
-        pen.text(&mut t, &SMALL_FONT, &label, at(right, HEADER_Y + 2), HorizontalAlignment::Right, Ink::Black);
-        right -= text_width(&SMALL_FONT, &label) + 2;
-        house_icon(&mut t, at(right - 9, HEADER_Y + 2), pen.halo);
-        right -= 9 + 8;
-    }
     if let Some((rise, set)) = info.sun {
         for (time, up) in [(set, false), (rise, true)] {
             let label = format!("{:02}:{:02}", time.0, time.1);
@@ -401,20 +399,36 @@ pub fn draw_update_notice(fb: &mut FrameBuffer, text: &str) {
     Pen { halo: true }.text(&mut t, &SMALL_FONT, text, at, HorizontalAlignment::Left, Ink::Black);
 }
 
-/// Where the photo counter goes: the screen's top-left corner.
+/// Where the photo counter and the room temperature go: the screen's
+/// top-left corner.
 pub fn photo_counter_rect() -> Rectangle {
-    const W: u32 = 70; // "20/20" plus the outline, with room to spare
+    const W: u32 = 110; // "20/20", the house and "-10°" plus the outline, with room to spare
     const H: u32 = 18;
     Rectangle::new(Point::new(MARGIN as i32 - 2, MARGIN as i32 - 4), Size::new(W, H))
 }
 
-/// Which stored photo is on the screen, e.g. "3/10": a small label without a
-/// box (black, white outline), like the photo's date.
-pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8) {
+/// Which stored photo is on the screen, e.g. "3/10", and the room
+/// temperature from the device's sensor after a small house: labels without
+/// a box (black, white outline), like the photo's date.
+pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, room_c: Option<f32>) {
     let r = photo_counter_rect();
     let mut t = fb.clipped(&r);
+    let pen = Pen { halo: true };
     let at = Point::new(r.top_left.x + 2, r.top_left.y + 2);
-    Pen { halo: true }.text(&mut t, &SMALL_FONT, &format!("{n}/{total}"), at, HorizontalAlignment::Left, Ink::Black);
+    let counter = format!("{n}/{total}");
+    pen.text(&mut t, &SMALL_FONT, &counter, at, HorizontalAlignment::Left, Ink::Black);
+    if let Some(c) = room_c {
+        let x = at.x + text_width(&SMALL_FONT, &counter) + 10;
+        house_icon(&mut t, Point::new(x, at.y), true);
+        pen.text(
+            &mut t,
+            &SMALL_FONT,
+            &format!("{}°", c.round() as i32),
+            Point::new(x + 9 + 2, at.y),
+            HorizontalAlignment::Left,
+            Ink::Black,
+        );
+    }
 }
 
 /// Where the battery goes: the screen's top-right corner (the photo's date
@@ -462,58 +476,44 @@ pub fn draw_low_battery(fb: &mut FrameBuffer) {
     pen.text(&mut t, &SMALL_FONT, text2, Point::new(tx, mid + 6), HorizontalAlignment::Left, Ink::Black);
 }
 
-/// Between two people's columns in the spending box.
-const PERSON_GAP: i32 = 10;
-
-/// The spending box: a column per person (`Account`) with the name and the
-/// next debit, the debit without installments, and the latest purchases
-/// (amount, merchant). Amounts are in the events' font, which has ₪.
-pub fn draw_spend_box(fb: &mut FrameBuffer, accounts: &[Account], backdrop: Backdrop) {
+/// One person's spending box (`r`, a `spend_rect`): the name and the next
+/// debit of all the cards, the debit without installments, and the latest
+/// purchases (amount, merchant); `None` = not fetched yet. Amounts are in the
+/// events' font, which has ₪.
+pub fn draw_spend_box(fb: &mut FrameBuffer, r: &Rectangle, name: &str, spend: Option<&Spend>, backdrop: Backdrop) {
     let pen = Pen::new(backdrop);
-    let r = spend_rect();
     let o = r.top_left;
-    let mut t = frame(fb, &r, backdrop);
+    let mut t = frame(fb, r, backdrop);
     let at = |x: i32, y: i32| o + Point::new(x, y);
-    let line = PrimitiveStyle::with_stroke(Ink::Black, 1);
-    let _ = Line::new(at(PAD, RULE_Y), at(r.size.width as i32 - PAD, RULE_Y)).into_styled(line).draw(&mut t);
-    if accounts.is_empty() {
-        pen.text(&mut t, &TITLE_FONT, "spending unavailable", at(PAD, ROW_Y + 8), HorizontalAlignment::Left, Ink::Black);
-        return;
-    }
-    let n = accounts.len() as i32;
-    let col_w = (r.size.width as i32 - 2 * PAD - (n - 1) * PERSON_GAP) / n;
-    // texts clipped to their place in the column
+    let (x, right) = (PAD, r.size.width as i32 - PAD);
+    let _ = Line::new(at(x, RULE_Y), at(right, RULE_Y)).into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1)).draw(&mut t);
+    // texts clipped to their place in the box
     let cell = |x: i32, y: i32, w: i32| Rectangle::new(at(x - 1, y - 1), Size::new(w.max(0) as u32 + 2, ROW_H as u32 + 2));
-    for (i, a) in accounts.iter().enumerate() {
-        let x = PAD + i as i32 * (col_w + PERSON_GAP);
-        let right = x + col_w;
-        if i > 0 {
-            let sep = x - PERSON_GAP / 2;
-            let _ = Line::new(at(sep, 4), at(sep, BOX_H as i32 - 5)).into_styled(line).draw(&mut t);
-        }
-        let Some(s) = &a.spend else {
-            pen.mixed(&mut t.clipped(&cell(x, HEADER_Y, col_w)), &a.name, at(x, HEADER_Y + 1), Ink::Blue);
-            pen.text(&mut t, &SMALL_FONT, "unavailable", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
-            continue;
-        };
-        // the name, and the next debit at the right
-        let total = shekels(s.period);
-        let total_w = mixed_width(&total);
-        pen.mixed(&mut t, &total, at(right - total_w, HEADER_Y + 1), Ink::Black);
-        pen.mixed(&mut t.clipped(&cell(x, HEADER_Y, col_w - total_w - 6)), &a.name, at(x, HEADER_Y + 1), Ink::Blue);
-        // the debit without installments
-        let rest = shekels(s.without_installments());
-        pen.text(&mut t, &SMALL_FONT, "w/o inst.", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
-        pen.mixed(&mut t, &rest, at(right - mixed_width(&rest), ROW_Y + 1), Ink::Black);
-        // the latest purchases: amounts right-aligned in their column, the merchant after
-        let amounts: Vec<String> = s.last.iter().map(|p| shekels(p.amount)).collect();
-        let amount_w = amounts.iter().map(|a| mixed_width(a)).max().unwrap_or(0);
-        for (k, (p, amount)) in s.last.iter().zip(&amounts).enumerate() {
-            let y = ROW_Y + ROW_H * (k as i32 + 1);
-            pen.mixed(&mut t, amount, at(x + amount_w - mixed_width(amount), y + 1), Ink::Black);
-            let mx = x + amount_w + 6;
-            pen.mixed(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(mx, y + 1), Ink::Black);
-        }
+    let Some(s) = spend else {
+        pen.mixed(&mut t.clipped(&cell(x, HEADER_Y, right - x)), name, at(x, HEADER_Y + 1), Ink::Blue);
+        pen.text(&mut t, &SMALL_FONT, "unavailable", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
+        return;
+    };
+    // the name, and the next debit at the right
+    let total = shekels(s.period);
+    let total_w = mixed_width(&total);
+    pen.mixed(&mut t, &total, at(right - total_w, HEADER_Y + 1), Ink::Black);
+    pen.mixed(&mut t.clipped(&cell(x, HEADER_Y, right - total_w - 6 - x)), name, at(x, HEADER_Y + 1), Ink::Blue);
+    // the debit without installments
+    let rest = shekels(s.without_installments());
+    pen.text(&mut t, &SMALL_FONT, "w/o inst.", at(x, ROW_Y + 2), HorizontalAlignment::Left, Ink::Black);
+    pen.mixed(&mut t, &rest, at(right - mixed_width(&rest), ROW_Y + 1), Ink::Black);
+    // the latest purchases: amounts right-aligned in their column, the merchant after
+    let amounts: Vec<String> = s.last.iter().map(|p| shekels(p.amount)).collect();
+    let amount_w = amounts.iter().map(|a| mixed_width(a)).max().unwrap_or(0);
+    for (k, (p, amount)) in s.last.iter().zip(&amounts).enumerate() {
+        let y = ROW_Y + ROW_H * (k as i32 + 1);
+        pen.mixed(&mut t, amount, at(x + amount_w - mixed_width(amount), y + 1), Ink::Black);
+        // a Hebrew name too long for its place loses its end, not its start
+        let mx = x + amount_w + 6;
+        let w = mixed_width(&p.merchant);
+        let from = if w > right - mx && is_rtl(&p.merchant) { right - w } else { mx };
+        pen.mixed(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(from, y + 1), Ink::Black);
     }
 }
 
@@ -803,7 +803,6 @@ mod tests {
             &EventsInfo {
                 date: "Wed 25 Nov",
                 status: "Tel Aviv 06:00",
-                room_c: None,
                 events: ev.as_deref(),
                 tomorrow: false,
                 sun: None,
@@ -878,17 +877,26 @@ mod tests {
     fn photo_counter_sits_in_the_top_left_corner() {
         let draw = |n, total| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            draw_photo_counter(&mut fb, n, total);
+            draw_photo_counter(&mut fb, n, total, None);
             fb
         };
         let fb = draw(3, 10);
         let r = photo_counter_rect();
         untouched_outside(&fb, &r);
-        assert!(r.top_left.x < 20 && r.top_left.y < 20 && r.size.width < 100 && r.size.height < 30, "{r:?}");
+        assert!(r.top_left.x < 20 && r.top_left.y < 20 && r.size.width <= 110 && r.size.height < 30, "{r:?}");
         let drawn = |ink| (0..HEIGHT).any(|y| (0..WIDTH).any(|x| fb.get(x, y) == ink));
         assert!(drawn(Ink::Black) && drawn(Ink::White), "black text with a white outline");
         assert_ne!(fb.as_bytes(), draw(4, 10).as_bytes());
         untouched_outside(&draw(20, 20), &r);
+        // the room temperature after it, inside the same corner
+        let room = |c| {
+            let mut fb = FrameBuffer::new(Ink::Green);
+            draw_photo_counter(&mut fb, 20, 20, Some(c));
+            fb
+        };
+        untouched_outside(&room(-10.0), &r);
+        assert_ne!(room(23.4).as_bytes(), draw(20, 20).as_bytes(), "room temperature");
+        assert_ne!(room(23.4).as_bytes(), room(18.0).as_bytes(), "temperature value");
     }
 
     fn ahead(humidity_pct: Option<u8>, wind_kmh: Option<f32>) -> HourSlot {
@@ -953,13 +961,17 @@ mod tests {
     }
 
     #[test]
-    fn three_boxes_in_a_row_cover_at_most_20_percent() {
-        let (e, c, w) = (events_rect(), spend_rect(), weather_rect());
-        for r in [c, w] {
+    fn the_boxes_in_a_row_cover_at_most_20_percent() {
+        let (e, w) = (events_rect(), weather_rect());
+        let (c, d) = (spend_rect(0, 2), spend_rect(1, 2));
+        for r in [c, d, w] {
             assert_eq!((r.top_left.y, r.size.height), (e.top_left.y, e.size.height), "one row, one height");
         }
-        assert_eq!(c.top_left.x - (e.top_left.x + e.size.width as i32), BOX_GAP as i32);
-        assert_eq!(w.top_left.x - (c.top_left.x + c.size.width as i32), BOX_GAP as i32);
+        // two spending boxes fill the row; one is centred in it
+        let gap = |a: &Rectangle, b: &Rectangle| b.top_left.x - (a.top_left.x + a.size.width as i32);
+        assert_eq!([gap(&e, &c), gap(&c, &d), gap(&d, &w)], [BOX_GAP as i32; 3]);
+        let one = spend_rect(0, 1);
+        assert_eq!(gap(&e, &one), gap(&one, &w));
         let left_margin = e.top_left.x;
         let right_margin = WIDTH as i32 - 1 - w.bottom_right().unwrap().x;
         assert_eq!(left_margin, right_margin, "not symmetric");
@@ -968,41 +980,53 @@ mod tests {
         // with the weather tab at its widest (the rows it shares with the box count once)
         let tab = weather_tab_rect(&[Detail::Humidity("100%".into()), Detail::Wind("188 km/h".into())]).unwrap();
         assert!(tab.top_left.x >= w.top_left.x, "the tab stays over the weather box");
-        let covered =
-            [e, c, w].iter().map(|r| r.size.width * r.size.height).sum::<u32>() + tab.size.width * (tab.size.height - TAB_OVERLAP as u32);
+        let covered = [e, c, d, w].iter().map(|r| r.size.width * r.size.height).sum::<u32>()
+            + tab.size.width * (tab.size.height - TAB_OVERLAP as u32);
         assert!(covered * 5 <= WIDTH * HEIGHT, "boxes cover {covered} px, more than 20 %");
     }
 
-    fn spending(people: &[Account]) -> FrameBuffer {
+    fn spending(r: &Rectangle, name: &str, spend: Option<&Spend>) -> FrameBuffer {
         let mut fb = FrameBuffer::new(Ink::Green);
-        draw_spend_box(&mut fb, people, Backdrop::Solid);
+        draw_spend_box(&mut fb, r, name, spend, Backdrop::Solid);
         fb
     }
 
-    fn person(name: &str, last: &[(i64, &str)]) -> Account {
+    fn spend_of(last: &[(i64, &str)]) -> Spend {
         let date = Date { year: 2026, month: 12, day: 1 };
         let last = last.iter().map(|&(amount, m)| crate::spend::Purchase { date, minute: 0, amount, merchant: m.into() }).collect();
-        Account { name: name.into(), spend: Some(crate::spend::Spend { period: 1_234_567, installments: 123_456, last }) }
+        Spend { period: 1_234_567, installments: 123_456, last }
     }
 
     #[test]
-    fn spend_box_stays_inside_and_shows_each_person() {
-        let r = spend_rect();
-        let dana = person("Dana", &[(10_000, "BIT >corner shop"), (2_880, "מאפייה דוגמה"), (505, "קפה 6 דוגמה בע\"מ")]);
-        let avi = person("Avi", &[(4_500, "Supermarket with a very long name indeed")]);
-        let one = spending(std::slice::from_ref(&dana));
-        untouched_outside(&one, &r);
+    fn a_spend_box_stays_inside_and_shows_its_person() {
+        let r = spend_rect(1, 2);
+        let s = spend_of(&[(10_000, "BIT >corner shop ISR"), (2_880, "מאפייה דוגמה"), (505, "קפה 6 דוגמה בע\"מ")]);
+        let fb = spending(&r, "Avi", Some(&s));
+        untouched_outside(&fb, &r);
         let (x, y) = (r.top_left.x as u32, r.top_left.y as u32);
-        assert_eq!(one.get(x + 3, y + 3), Ink::White, "solid background");
-        assert!(ink_in_body(&one, &r, 26));
-        let two = spending(&[dana.clone(), avi]);
-        untouched_outside(&two, &r);
-        assert_ne!(one.as_bytes(), two.as_bytes(), "a second column");
-        let blue = |fb: &FrameBuffer| (0..r.size.height).any(|dy| (0..r.size.width).any(|dx| fb.get(x + dx, y + dy) == Ink::Blue));
-        assert!(blue(&two), "names in blue");
-        // never fetched, or no logins at all: still a message
-        assert!(ink_in_body(&spending(&[Account { name: "Avi".into(), spend: None }]), &r, 26));
-        assert!(ink_in_body(&spending(&[]), &r, 26));
+        assert_eq!(fb.get(x + 3, y + 3), Ink::White, "solid background");
+        assert!(ink_in_body(&fb, &r, 26));
+        let blue = (0..r.size.height).any(|dy| (0..r.size.width).any(|dx| fb.get(x + dx, y + dy) == Ink::Blue));
+        assert!(blue, "the name in blue");
+        let other = spend_of(&[(4_500, "Supermarket with a very long name indeed")]);
+        assert_ne!(fb.as_bytes(), spending(&r, "Avi", Some(&other)).as_bytes());
+        // not fetched yet: still a message
+        let none = spending(&r, "Avi", None);
+        untouched_outside(&none, &r);
+        assert!(ink_in_body(&none, &r, 26));
+    }
+
+    #[test]
+    fn the_events_header_fits_at_its_widest() {
+        // drawn right to left (see `draw_events_box`): sunset and sunrise
+        // (time, 2, glyph 11, 6 each, then 2), the time, the crossed-out Wi-Fi
+        // (6 + 16); the date on the left, 4 px apart
+        let time = text_width(&SMALL_FONT, "00:00");
+        let right = 2 * (time + 2 + 11 + 6) + 2 + mixed_width("23:59") + 6 + 16;
+        for day in ["Wed 30 Sep", "Tomorrow"] {
+            let need = PAD + text_width(&TITLE_FONT, day) + 4 + right + PAD;
+            assert!(need <= EVENTS_W as i32, "{day:?} needs {need} px");
+        }
     }
 
     #[test]
@@ -1074,15 +1098,7 @@ mod tests {
         let ev = refs(&ev);
         draw_events_box(
             &mut fb,
-            &EventsInfo {
-                date: "Wed 25 Nov",
-                status: "x",
-                room_c: None,
-                events: Some(&ev),
-                tomorrow: false,
-                sun: None,
-                sync_failed: false,
-            },
+            &EventsInfo { date: "Wed 25 Nov", status: "x", events: Some(&ev), tomorrow: false, sun: None, sync_failed: false },
             Backdrop::Clear,
         );
         for r in [weather_rect(), events_rect()] {
@@ -1112,21 +1128,6 @@ mod tests {
         }
     }
 
-    fn header(room_c: Option<f32>) -> FrameBuffer {
-        let mut fb = FrameBuffer::new(Ink::Green);
-        let info = EventsInfo {
-            date: "Wed 25 Nov",
-            status: "Tel Aviv 06:00",
-            room_c,
-            events: Some(&[]),
-            tomorrow: false,
-            sun: None,
-            sync_failed: false,
-        };
-        draw_events_box(&mut fb, &info, Backdrop::Solid);
-        fb
-    }
-
     fn header_count(fb: &FrameBuffer, ink: Ink) -> usize {
         let r = events_rect();
         let (x0, y0) = (r.top_left.x as u32, r.top_left.y as u32);
@@ -1137,20 +1138,12 @@ mod tests {
     }
 
     #[test]
-    fn header_shows_room_temperature() {
-        let plain = header(None);
-        assert_ne!(header(Some(23.4)).as_bytes(), plain.as_bytes(), "room temperature");
-        assert_ne!(header(Some(23.4)).as_bytes(), header(Some(18.0)).as_bytes(), "temperature value");
-    }
-
-    #[test]
     fn tomorrows_events_say_tomorrow_in_blue() {
         let ev = events(2);
         let ev = refs(&ev);
         let draw = |tomorrow| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            let info =
-                EventsInfo { date: "Wed 25 Nov", status: "x", room_c: None, events: Some(&ev), tomorrow, sun: None, sync_failed: false };
+            let info = EventsInfo { date: "Wed 25 Nov", status: "x", events: Some(&ev), tomorrow, sun: None, sync_failed: false };
             draw_events_box(&mut fb, &info, Backdrop::Solid);
             fb
         };
@@ -1280,15 +1273,7 @@ mod tests {
     fn header_shows_sunrise_and_sunset() {
         let draw = |sun| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            let info = EventsInfo {
-                date: "Wed 25 Nov",
-                status: "19:10",
-                room_c: None,
-                events: Some(&[]),
-                tomorrow: false,
-                sun,
-                sync_failed: false,
-            };
+            let info = EventsInfo { date: "Wed 25 Nov", status: "19:10", events: Some(&[]), tomorrow: false, sun, sync_failed: false };
             draw_events_box(&mut fb, &info, Backdrop::Solid);
             fb
         };

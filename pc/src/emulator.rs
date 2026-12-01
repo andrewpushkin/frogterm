@@ -343,6 +343,7 @@ impl Emulated {
         };
         let label = cfg.label().to_string();
         let times = cfg.update_times();
+        let people = cfg.spend_people();
         let rules = app::Config {
             update_times: &times,
             refresh_minutes: cfg.refresh_minutes,
@@ -353,7 +354,7 @@ impl Emulated {
             show_boxes: cfg.show_boxes,
             firmware: "",
             by_cable: false,
-            spend: !cfg.spend_logins.is_empty(),
+            spend_people: &people,
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c, charging: self.charging };
         f(self, &rules, readings)
@@ -560,15 +561,14 @@ impl Device for Emulated {
         let (agent, cfg) = (&self.agent, &cfg);
         let (forecast, events, accounts) = std::thread::scope(|s| {
             let weather = s.spawn(|| fetch_weather(agent, cfg).map_err(|e| log::warn!("weather: {e:#}")).ok());
-            let logins: Vec<_> = cfg
-                .spend_logins
-                .iter()
-                .zip(&device_ids)
-                .map(|(l, id)| s.spawn(move || (l.name.clone(), fetch_spend(agent, l, id, today))))
-                .collect();
+            // the logins one after another, as on the device (two sessions of
+            // one login at once could end each other)
+            let logins = s.spawn(|| {
+                let results = cfg.spend_logins.iter().zip(&device_ids).map(|(l, id)| (l.name.clone(), fetch_spend(agent, l, id, today)));
+                spend::by_person(results)
+            });
             let events = fetch_calendars(agent, cfg, today);
-            let accounts = spend::by_person(logins.into_iter().filter_map(|h| h.join().ok()));
-            (weather.join().ok().flatten(), events, accounts)
+            (weather.join().ok().flatten(), events, logins.join().unwrap_or_default())
         });
         let (events, calendars_failed) = events;
         let screens = if batch > 0 { self.photo_batch(now as u64, batch)? } else { Vec::new() };

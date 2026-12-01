@@ -42,6 +42,11 @@ pub struct Run {
     pub hebrew: bool,
 }
 
+/// Whether `text` reads right to left: its first letter is Hebrew.
+pub fn is_rtl(text: &str) -> bool {
+    text.chars().map(classify).find(|&c| c != Class::Neutral) == Some(Class::Hebrew)
+}
+
 /// Runs in visual order (draw them left to right).
 pub fn visual_runs(text: &str) -> Vec<Run> {
     // 1. segments of one class; a neutral between two segments of the same
@@ -144,6 +149,16 @@ fn layout_glyphs(text: &str, mut draw: impl FnMut(&Glyph, i32)) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_letter_sets_the_direction() {
+        assert!(is_rtl("קפה 6 דוגמה"));
+        assert!(!is_rtl("6 קפה"), "digits count as left to right here, as in `visual_runs`");
+        assert!(is_rtl("\"מאפייה\" 2"));
+        assert!(!is_rtl("BIT >corner shop"));
+        assert!(!is_rtl("Иврит (שפה)"));
+        assert!(!is_rtl("123 / -"));
+    }
     use crate::framebuf::FrameBuffer;
 
     fn joined(text: &str) -> String {

@@ -421,6 +421,7 @@ enum Next {
 /// `f` with the wake logic's settings from `cfg`.
 fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
     let times = cfg.update_times();
+    let people = cfg.spend_people();
     f(&app::Config {
         update_times: &times,
         refresh_minutes: cfg.refresh_minutes,
@@ -431,7 +432,7 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         by_cable: crate::ota::flashed_by_cable(),
         place: cfg.label(),
         panel_rest: true,
-        spend: !cfg.spend_logins.is_empty(),
+        spend_people: &people,
     })
 }
 

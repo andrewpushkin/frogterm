@@ -107,8 +107,9 @@ pub struct Config<'a> {
     pub firmware: &'a str,
     /// It was flashed by cable (not updated over Wi-Fi): no update line.
     pub by_cable: bool,
-    /// A spending login is set: the spending box is drawn.
-    pub spend: bool,
+    /// The people of the spending logins, in the settings' order: a
+    /// spending box each (none without logins).
+    pub spend_people: &'a [&'a str],
 }
 
 /// How long the screen says that the firmware was updated.
@@ -869,6 +870,13 @@ pub fn fresh_info(now: i64, forecast: Option<Forecast>, events: Option<(Vec<DayE
     Info { fetched_at: now, date: today, forecast: forecast.or(stored_forecast), events, tomorrow, accounts: Vec::new() }
 }
 
+/// Where the spending boxes of `cfg.spend_people` go (the first
+/// `SPEND_BOXES` people).
+fn spend_rects(cfg: &Config) -> impl Iterator<Item = Rectangle> {
+    let n = cfg.spend_people.len().min(crate::layout::SPEND_BOXES);
+    (0..n).map(move |i| crate::layout::spend_rect(i, n))
+}
+
 /// Puts one downloaded photo (`rgb`, sized to `area`) into a screen: lightened
 /// under the boxes when they are see-through, dithered to the panel's inks,
 /// with the date it was taken.
@@ -894,7 +902,7 @@ pub fn compose(
     sync_failed: bool,
     update: Option<&str>,
 ) -> FrameBuffer {
-    draw_photo_counter(&mut fb, n, total);
+    draw_photo_counter(&mut fb, n, total, r.room_c);
     if let Some(mv) = r.battery_mv {
         draw_battery(&mut fb, battery::shown_percent(mv, r.charging));
     }
@@ -911,8 +919,7 @@ pub fn compose(
     }
     // the photo lightened under the boxes (stored plain: shown with or without them)
     if cfg.opacity < 100 {
-        let spend = cfg.spend.then(crate::layout::spend_rect);
-        for boxed in [Some(events_rect()), spend, Some(weather_rect())].into_iter().flatten() {
+        for boxed in [events_rect(), weather_rect()].into_iter().chain(spend_rects(cfg)) {
             veil_inks(&mut fb, &boxed, cfg.opacity);
         }
     }
@@ -938,7 +945,6 @@ pub fn compose(
         &EventsInfo {
             date: &today.label(),
             status: &status,
-            room_c: r.room_c,
             events: agenda.events.as_deref(),
             tomorrow: agenda.tomorrow,
             sun,
@@ -946,8 +952,9 @@ pub fn compose(
         },
         backdrop,
     );
-    if cfg.spend {
-        crate::layout::draw_spend_box(&mut fb, &info.accounts, backdrop);
+    for (name, r) in cfg.spend_people.iter().zip(spend_rects(cfg)) {
+        let spend = info.accounts.iter().find(|a| a.name == *name).and_then(|a| a.spend.as_ref());
+        crate::layout::draw_spend_box(&mut fb, &r, name, spend, backdrop);
     }
     fb
 }
@@ -1075,7 +1082,7 @@ mod tests {
             show_boxes: true,
             firmware: "",
             by_cable: false,
-            spend: false,
+            spend_people: &[],
         }
     }
 
@@ -1183,14 +1190,15 @@ mod tests {
     }
 
     fn spend_cfg() -> Config<'static> {
-        Config { spend: true, ..cfg() }
+        Config { spend_people: &["A", "B"], ..cfg() }
     }
 
-    /// Anything drawn where the spending box goes.
+    /// Anything drawn where both spending boxes go.
     fn spend_box(fb: &FrameBuffer) -> bool {
-        let r = crate::layout::spend_rect();
-        (r.top_left.y..r.top_left.y + r.size.height as i32)
-            .any(|y| (r.top_left.x..r.top_left.x + r.size.width as i32).any(|x| fb.get(x as u32, y as u32) == Ink::Black))
+        (0..2).map(|i| crate::layout::spend_rect(i, 2)).all(|r| {
+            (r.top_left.y..r.top_left.y + r.size.height as i32)
+                .any(|y| (r.top_left.x..r.top_left.x + r.size.width as i32).any(|x| fb.get(x as u32, y as u32) == Ink::Black))
+        })
     }
 
     #[test]
