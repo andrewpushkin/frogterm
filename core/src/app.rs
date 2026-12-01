@@ -904,7 +904,9 @@ pub fn compose(
 ) -> FrameBuffer {
     let (today, secs) = tz::to_local(now);
     let now_hm = ((secs / 3600) as u8, (secs % 3600 / 60) as u8);
-    draw_photo_counter(&mut fb, n, total, r.room_c, now_hm);
+    // sunrise/sunset when the weather is known (the place name in the events header when not)
+    let sun = info.forecast.as_ref().and_then(|f| f.sun_on(today)).map(|s| (s.rise, s.set));
+    draw_photo_counter(&mut fb, n, total, r.room_c, now_hm, sun);
     if let Some(mv) = r.battery_mv {
         draw_battery(&mut fb, battery::shown_percent(mv, r.charging));
     }
@@ -926,8 +928,6 @@ pub fn compose(
         }
     }
     let backdrop = if cfg.opacity >= 100 { Backdrop::Solid } else { Backdrop::Clear };
-    // sunrise/sunset replace the (static) place name when the weather is known
-    let sun = info.forecast.as_ref().and_then(|f| f.sun_on(today)).map(|s| (s.rise, s.set));
     let status = if sun.is_some() { "" } else { cfg.place };
     // only what is still ahead: today's events not yet over, else tomorrow's
     let (events, tomorrow) = info.events_for(today);
@@ -939,7 +939,7 @@ pub fn compose(
     }
     draw_events_box(
         &mut fb,
-        &EventsInfo { date: &today.label(), status, events: agenda.events.as_deref(), tomorrow: agenda.tomorrow, sun, sync_failed },
+        &EventsInfo { date: &today.label(), status, events: agenda.events.as_deref(), tomorrow: agenda.tomorrow, sync_failed },
         backdrop,
     );
     for (name, r) in cfg.spend_people.iter().zip(spend_rects(cfg)) {
