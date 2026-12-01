@@ -226,7 +226,8 @@ pub fn draw_weather_box<'s>(fb: &mut FrameBuffer, forecast: Option<impl Iterator
         let cx = o.x + left + COL_W * i as i32 + COL_W / 2;
         let at = |y: i32| Point::new(cx, o.y + y);
         let c = HorizontalAlignment::Center;
-        pen.text(&mut t, &SMALL_FONT, &hour_label(s.hour), at(HOUR_Y), c, Ink::Black);
+        let label = if i == 0 { "Now".to_string() } else { hour_label(s.hour) };
+        pen.text(&mut t, &SMALL_FONT, &label, at(HOUR_Y), c, Ink::Black);
         draw_icon(&mut t, s.icon, at(ICON_CY), (!s.is_day).then_some(s.moon));
         pen.text(&mut t, &TEMP_FONT, &format!("{}°", s.temp_c.round() as i32), at(TEMP_Y), c, Ink::Black);
         if let Some((label, ink)) = rain_or_uv(s) {

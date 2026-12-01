@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
-/// The hours shown on screen, after the one that contains now: now, +2 h, +6 h.
+/// The hours shown on screen, after the one nearest to now: now, +2 h, +6 h.
 pub const OFFSETS: [usize; 3] = [0, 2, 6];
 /// Hours fetched (today and tomorrow), so every later offline update can show
 /// its own next hours from the stored forecast.
@@ -86,11 +86,11 @@ impl Forecast {
         self.sun.iter().find(|s| s.date == date)
     }
 
-    /// The hour that contains `now` and the hours `OFFSETS` after it (fewer
-    /// if the stored forecast ends sooner), or `None` if the stored forecast
-    /// no longer reaches `now`.
+    /// The hour nearest to `now` (20:48 → 21:00) and the hours `OFFSETS`
+    /// after it (fewer if the stored forecast ends sooner), or `None` if the
+    /// stored forecast no longer reaches `now`.
     pub fn window(&self, now: i64) -> Option<impl Iterator<Item = &HourSlot>> {
-        let first = usize::try_from((now - self.start_unix).div_euclid(3600)).unwrap_or(0);
+        let first = usize::try_from((now - self.start_unix + 1800).div_euclid(3600)).unwrap_or(0);
         self.slots.get(first..).filter(|s| !s.is_empty()).map(|s| OFFSETS.iter().filter_map(move |&k| s.get(k)))
     }
 }
@@ -300,8 +300,10 @@ mod tests {
     #[test]
     fn window_is_now_and_2_and_6_hours_later() {
         let f = hours(HOURS as u8);
-        let shown: Vec<u8> = f.window(f.start_unix + 30 * 60).unwrap().map(|s| s.hour).collect();
+        let shown: Vec<u8> = f.window(f.start_unix + 29 * 60).unwrap().map(|s| s.hour).collect();
         assert_eq!(shown, [13, 15, 19], "now, +2 h, +6 h");
+        let shown: Vec<u8> = f.window(f.start_unix + 48 * 60).unwrap().map(|s| s.hour).collect();
+        assert_eq!(shown, [14, 16, 20], "13:48 is nearer to 14:00");
         let mut w = f.window(f.start_unix - 600).unwrap();
         assert_eq!(w.next().unwrap().hour, 13, "slightly before the first hour still starts there");
     }
@@ -311,6 +313,8 @@ mod tests {
         let f = hours(HOURS as u8);
         let shown: Vec<u8> = f.window(f.start_unix + 7 * 3600 + 5).unwrap().map(|s| s.hour).collect();
         assert_eq!(shown, [20, 22, 2]);
+        let shown: Vec<u8> = f.window(f.start_unix + 7 * 3600 + 45 * 60).unwrap().map(|s| s.hour).collect();
+        assert_eq!(shown, [21, 23, 3]);
     }
 
     #[test]
@@ -321,7 +325,7 @@ mod tests {
         let shown: Vec<u8> = f.window(f.start_unix + 3 * 3600).unwrap().map(|s| s.hour).collect();
         assert_eq!(shown, [16, 18], "+6 h is past the end");
         assert_eq!(f.window(f.start_unix + 6 * 3600).unwrap().count(), 1, "only 19:00 left");
-        assert!(f.window(f.start_unix + 7 * 3600).is_none(), "nothing left for now");
+        assert!(f.window(f.start_unix + 6 * 3600 + 31 * 60).is_none(), "nothing left near now");
     }
 
     #[test]
