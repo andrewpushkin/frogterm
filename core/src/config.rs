@@ -318,10 +318,24 @@ pub struct Config {
     /// The calendar and weather boxes over the photo (default on; a long
     /// press of left turns them on or off).
     pub show_boxes: bool,
-    /// Cal (cal-online.co.il) login, both or neither: the credit cards'
-    /// spending over the events box (`cards`).
+    /// Cal (cal-online.co.il) logins, user name and password both or
+    /// neither, and the names the cards' box shows (`cards`): one person's
+    /// and a second one's (`cal2_…`).
+    pub cal_name: Option<String>,
     pub cal_username: Option<String>,
     pub cal_password: Option<String>,
+    pub cal2_name: Option<String>,
+    pub cal2_username: Option<String>,
+    pub cal2_password: Option<String>,
+}
+
+/// One Cal login of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalLogin<'a> {
+    /// Shown in the cards' box.
+    pub name: &'a str,
+    pub user: &'a str,
+    pub password: &'a str,
 }
 
 fn default_times() -> Vec<String> {
@@ -379,8 +393,12 @@ impl Config {
             timezone: text("timezone")?.unwrap_or_else(|| crate::tz::ISRAEL.to_string()),
             auto_update: boolean("auto_update")?.unwrap_or(true),
             show_boxes: boolean("show_boxes")?.unwrap_or(true),
+            cal_name: text("cal_name")?,
             cal_username: text("cal_username")?,
             cal_password: text("cal_password")?,
+            cal2_name: text("cal2_name")?,
+            cal2_username: text("cal2_username")?,
+            cal2_password: text("cal2_password")?,
         };
         c.check()?;
         Ok(c)
@@ -429,8 +447,10 @@ impl Config {
             bail!("set both latitude and longitude, or neither");
         }
         let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
-        if set(&c.cal_username) != set(&c.cal_password) {
-            bail!("set both cal_username and cal_password, or neither");
+        for (prefix, user, password) in [("cal", &c.cal_username, &c.cal_password), ("cal2", &c.cal2_username, &c.cal2_password)] {
+            if set(user) != set(password) {
+                bail!("set both {prefix}_username and {prefix}_password, or neither");
+            }
         }
         Ok(())
     }
@@ -457,12 +477,23 @@ impl Config {
     }
 
     /// Fixed coordinates, if the config pins them.
-    /// The Cal user name and password, when set.
-    pub fn cal_login(&self) -> Option<(&str, &str)> {
-        match (self.cal_username.as_deref(), self.cal_password.as_deref()) {
-            (Some(u), Some(p)) if !u.trim().is_empty() && !p.trim().is_empty() => Some((u.trim(), p)),
-            _ => None,
-        }
+    /// The Cal logins that are set (none, one or two); a login without a
+    /// name is called "Cal" ("Cal 2").
+    pub fn cal_logins(&self) -> Vec<CalLogin<'_>> {
+        [
+            (&self.cal_name, &self.cal_username, &self.cal_password, "Cal"),
+            (&self.cal2_name, &self.cal2_username, &self.cal2_password, "Cal 2"),
+        ]
+        .into_iter()
+        .filter_map(|(name, user, password, default)| {
+            let (user, password) = (user.as_deref()?.trim(), password.as_deref()?);
+            (!user.is_empty() && !password.trim().is_empty()).then(|| CalLogin {
+                name: name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(default),
+                user,
+                password,
+            })
+        })
+        .collect()
     }
 
     pub fn coordinates(&self) -> Option<(f64, f64)> {
@@ -614,14 +645,32 @@ mod tests {
     }
 
     #[test]
-    fn the_cal_login_is_optional_and_needs_both_values() {
+    fn cal_logins_are_optional_and_need_both_values() {
         let base = "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
-        assert_eq!(Config::parse(base).unwrap().cal_login(), None);
+        assert_eq!(Config::parse(base).unwrap().cal_logins(), []);
         let c = Config::parse(&format!("{base}cal_username = \"me\"\ncal_password = \"p:w d\"\n")).unwrap();
-        assert_eq!(c.cal_login(), Some(("me", "p:w d")));
+        assert_eq!(c.cal_logins(), [CalLogin { name: "Cal", user: "me", password: "p:w d" }]);
         assert!(Config::parse(&format!("{base}cal_username = \"me\"\n")).is_err());
         assert!(Config::parse(&format!("{base}cal_username = \"me\"\ncal_password = \"\"\n")).is_err());
-        assert_eq!(Config::parse(&format!("{base}cal_username = \"\"\ncal_password = \"\"\n")).unwrap().cal_login(), None);
+        assert!(Config::parse(&format!("{base}cal2_password = \"x\"\n")).is_err());
+        assert_eq!(Config::parse(&format!("{base}cal_username = \"\"\ncal_password = \"\"\n")).unwrap().cal_logins(), []);
+    }
+
+    #[test]
+    fn two_cal_logins_with_their_names() {
+        let base = "album_url = \"https://photos.app.goo.gl/abc\"\ncity = \"Tel Aviv\"\n";
+        let text = format!(
+            "{base}cal_name = \"Dana\"\ncal_username = \"a\"\ncal_password = \"1\"\n\
+             cal2_name = \"Avi\"\ncal2_username = \"v\"\ncal2_password = \"2\"\n"
+        );
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(
+            c.cal_logins(),
+            [CalLogin { name: "Dana", user: "a", password: "1" }, CalLogin { name: "Avi", user: "v", password: "2" }]
+        );
+        // only the second one: it is the only one
+        let c = Config::parse(&format!("{base}cal2_username = \"v\"\ncal2_password = \"2\"\n")).unwrap();
+        assert_eq!(c.cal_logins(), [CalLogin { name: "Cal 2", user: "v", password: "2" }]);
     }
 
     #[test]

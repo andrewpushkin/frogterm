@@ -58,12 +58,17 @@ calendars = [
 
 # --- Credit cards (Cal, cal-online.co.il) ---------------------------------------
 
-# Optional: your login of the Cal website (no SMS code is needed). A line over
-# the events box shows the cards' spending in the last 3 days, the next debit
-# of all cards, and that without installments (tashlumim). Like the Wi-Fi
-# password, it is kept only here and in the device. Set both or neither.
+# Optional: logins of the Cal website (no SMS code is needed), for one or two
+# people. A box between the calendar and the weather shows, per person, the
+# next debit of all cards, that without installments (tashlumim), and the 3
+# latest purchases. Like the Wi-Fi password, they are kept only here and in
+# the device. User name and password: both or neither.
+# cal_name = "Me"
 # cal_username = "your-cal-user-name"
 # cal_password = "your-cal-password"
+# cal2_name = "Partner"
+# cal2_username = "her-cal-user-name"
+# cal2_password = "her-cal-password"
 
 # --- Device only (the PC emulator ignores these) -------------------------------
 

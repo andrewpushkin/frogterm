@@ -352,7 +352,7 @@ impl Emulated {
             show_boxes: cfg.show_boxes,
             firmware: "",
             by_cable: false,
-            cards: cfg.cal_login().is_some(),
+            cards: !cfg.cal_logins().is_empty(),
         };
         let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c, charging: self.charging };
         f(self, &rules, readings)
@@ -728,7 +728,7 @@ fn read_calendar(agent: &ureq::Agent, url: &str, today: Date) -> Result<(Vec<Day
 
 /// The cards' spending, when a Cal login is set.
 fn fetch_spend(agent: &ureq::Agent, cfg: &Config, device_id: &str, today: Date) -> Option<Spend> {
-    let (user, password) = cfg.cal_login()?;
+    let frogterm_core::config::CalLogin { user, password, .. } = cfg.cal_logins().into_iter().next()?;
     let t = Instant::now();
     match cards::fetch(&mut net::CalHttp(agent), user, password, device_id, today) {
         Ok(s) => {
