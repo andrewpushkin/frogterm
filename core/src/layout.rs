@@ -33,9 +33,9 @@ pub const EVENT_ROWS: usize = 4;
 
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
-pub const EVENTS_W: u32 = 210;
-pub const SPEND_W: u32 = 208;
-pub const WEATHER_W: u32 = 140;
+pub const EVENTS_W: u32 = 218;
+pub const SPEND_W: u32 = 191;
+pub const WEATHER_W: u32 = 166;
 pub const SPEND_BOXES: usize = 2;
 pub const BOX_H: u32 = 96;
 /// Between two boxes.
@@ -59,12 +59,12 @@ pub struct EventsInfo<'a> {
     /// Right side of the header when there are no sun times: the place,
     /// e.g. "Tel Aviv" (empty: nothing).
     pub status: &'a str,
+    /// Sunrise and sunset (local), the right side of the header.
+    pub sun: Option<SunTimes>,
     /// `None` = calendar could not be fetched; empty = nothing (left) today.
     pub events: Option<&'a [&'a DayEvent]>,
     /// `events` are tomorrow's: the header says "Tomorrow" instead of the date.
     pub tomorrow: bool,
-    /// The last sync failed: a crossed-out Wi-Fi icon left of `status`.
-    pub sync_failed: bool,
 }
 
 static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB12_tf>();
@@ -74,6 +74,9 @@ static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf
 // weather box rows (tops, relative to the box)
 /// Three columns (`weather::OFFSETS`) across the box.
 const COL_W: i32 = 44;
+/// The Now column, wider: "Now 21:30" (the sync) over outdoor / room
+/// temperature, e.g. "16/22".
+const NOW_W: i32 = 74;
 const HOUR_Y: i32 = 5;
 const ICON_CY: i32 = 34;
 const TEMP_Y: i32 = 50;
@@ -211,7 +214,19 @@ impl Pen {
 }
 
 /// `None` = weather could not be fetched.
-pub fn draw_weather_box<'s>(fb: &mut FrameBuffer, forecast: Option<impl Iterator<Item = &'s HourSlot>>, backdrop: Backdrop) {
+/// Between sunrise and sunset in the events header.
+const SUN_GAP: i32 = 4;
+
+/// The weather columns: Now with the time of the sync (`synced`) and its
+/// temperature (`outdoor` when measured, else the hour's forecast, then "/"
+/// and the `room` temperature), +2 h, +6 h.
+pub fn draw_weather_box<'s>(
+    fb: &mut FrameBuffer,
+    forecast: Option<impl Iterator<Item = &'s HourSlot>>,
+    (outdoor, room): (Option<f32>, Option<f32>),
+    synced: Option<(u8, u8)>,
+    backdrop: Backdrop,
+) {
     let pen = Pen::new(backdrop);
     let r = weather_rect();
     let o = r.top_left;
@@ -221,15 +236,26 @@ pub fn draw_weather_box<'s>(fb: &mut FrameBuffer, forecast: Option<impl Iterator
         pen.text(&mut t, &TITLE_FONT, "no weather", mid, HorizontalAlignment::Center, Ink::Black);
         return;
     };
-    let left = (r.size.width as i32 - crate::weather::OFFSETS.len() as i32 * COL_W) / 2;
-    for (i, s) in slots.take(crate::weather::OFFSETS.len()).enumerate() {
-        let cx = o.x + left + COL_W * i as i32 + COL_W / 2;
+    let widths = [NOW_W, COL_W, COL_W];
+    let mut x = o.x + (r.size.width as i32 - widths.iter().sum::<i32>()) / 2;
+    for (i, (s, w)) in slots.zip(widths).enumerate() {
+        let cx = x + w / 2;
+        x += w;
         let at = |y: i32| Point::new(cx, o.y + y);
         let c = HorizontalAlignment::Center;
-        let label = if i == 0 { "Now".to_string() } else { hour_label(s.hour) };
+        let degrees = |t: f32| t.round() as i32;
+        let now = match synced {
+            Some((h, m)) => format!("Now {h:02}:{m:02}"),
+            None => "Now".to_string(),
+        };
+        let (label, temp) = match (i, room) {
+            (0, Some(room)) => (now, format!("{}/{}", degrees(outdoor.unwrap_or(s.temp_c)), degrees(room))),
+            (0, None) => (now, format!("{}°", degrees(outdoor.unwrap_or(s.temp_c)))),
+            _ => (hour_label(s.hour), format!("{}°", degrees(s.temp_c))),
+        };
         pen.text(&mut t, &SMALL_FONT, &label, at(HOUR_Y), c, Ink::Black);
         draw_icon(&mut t, s.icon, at(ICON_CY), (!s.is_day).then_some(s.moon));
-        pen.text(&mut t, &TEMP_FONT, &format!("{}°", s.temp_c.round() as i32), at(TEMP_Y), c, Ink::Black);
+        pen.text(&mut t, &TEMP_FONT, &temp, at(TEMP_Y), c, Ink::Black);
         if let Some((label, ink)) = rain_or_uv(s) {
             pen.text(&mut t, &SMALL_FONT, &label, at(RAIN_Y), c, ink);
         }
@@ -244,14 +270,20 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let at = |x: i32, y: i32| o + Point::new(x, y);
     let (day, day_ink) = if info.tomorrow { ("Tomorrow", Ink::Blue) } else { (info.date, Ink::Black) };
     pen.text(&mut t, &TITLE_FONT, day, at(PAD, HEADER_Y), HorizontalAlignment::Left, day_ink);
-    // right side: the place when there are no sun times (they are in the
-    // top-left corner), and the crossed-out Wi-Fi
-    let right = r.size.width as i32 - PAD;
-    // status holds the configured place name, which may be Cyrillic or Hebrew
-    let status_x = right - mixed_width(info.status);
-    pen.mixed(&mut t, info.status, at(status_x, HEADER_Y + 1), Ink::Black);
-    if info.sync_failed {
-        no_wifi_icon(&mut t, at(status_x - 6 - 16, HEADER_Y + 1), pen.halo);
+    // right side, drawn right to left: sunrise and sunset, or the place
+    // (which may be Cyrillic or Hebrew) when they are not known
+    let mut right = r.size.width as i32 - PAD;
+    match info.sun {
+        Some((rise, set)) => {
+            for (time, up) in [(set, false), (rise, true)] {
+                let label = format!("{:02}:{:02}", time.0, time.1);
+                pen.text(&mut t, &SMALL_FONT, &label, at(right, HEADER_Y + 2), HorizontalAlignment::Right, Ink::Black);
+                right -= text_width(&SMALL_FONT, &label) + 1;
+                sun_glyph(&mut t, at(right - 11, HEADER_Y + 2), up, pen.halo);
+                right -= 11 + SUN_GAP;
+            }
+        }
+        None => pen.mixed(&mut t, info.status, at(right - mixed_width(info.status), HEADER_Y + 1), Ink::Black),
     }
     let _ = Line::new(at(PAD, RULE_Y), at(r.size.width as i32 - PAD, RULE_Y))
         .into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1))
@@ -391,10 +423,10 @@ pub fn draw_update_notice(fb: &mut FrameBuffer, text: &str) {
     Pen { halo: true }.text(&mut t, &SMALL_FONT, text, at, HorizontalAlignment::Left, Ink::Black);
 }
 
-/// Where the photo counter, the room temperature, the time and the sun times
-/// go: the screen's top-left corner (a portrait photo's date is right of it).
+/// Where the photo counter (and the crossed-out Wi-Fi) goes: the screen's
+/// top-left corner.
 pub fn photo_counter_rect() -> Rectangle {
-    const W: u32 = 270; // "20/20", the house, "-10°", "23:59", sunrise and sunset plus the outline, with room to spare
+    const W: u32 = 80; // "20/20" and the Wi-Fi icon plus the outline, with room to spare
     const H: u32 = 18;
     Rectangle::new(Point::new(MARGIN as i32 - 2, MARGIN as i32 - 4), Size::new(W, H))
 }
@@ -402,37 +434,17 @@ pub fn photo_counter_rect() -> Rectangle {
 /// Sunrise and sunset, local `(hour, minute)`.
 pub type SunTimes = ((u8, u8), (u8, u8));
 
-/// Which stored photo is on the screen, e.g. "3/10", the room temperature
-/// from the device's sensor after a small house, the time the screen was
-/// drawn, and sunrise and sunset: labels without a box (black, white
-/// outline), like the photo's date.
-pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, room_c: Option<f32>, (h, m): (u8, u8), sun: Option<SunTimes>) {
+/// Which stored photo is on the screen, e.g. "3/10" (a small label without a
+/// box: black, white outline, like the photo's date), and after it a
+/// crossed-out Wi-Fi icon when the last sync failed.
+pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, sync_failed: bool) {
     let r = photo_counter_rect();
     let mut t = fb.clipped(&r);
-    let pen = Pen { halo: true };
-    let y = r.top_left.y + 2;
-    let mut x = r.top_left.x + 2;
-    let mut labels = vec![format!("{n}/{total}")];
-    if let Some(c) = room_c {
-        labels.push(format!("{}°", c.round() as i32));
-    }
-    labels.push(format!("{h:02}:{m:02}"));
-    for (i, label) in labels.iter().enumerate() {
-        if i == 1 && room_c.is_some() {
-            house_icon(&mut t, Point::new(x, y), true);
-            x += 9 + 2;
-        }
-        pen.text(&mut t, &SMALL_FONT, label, Point::new(x, y), HorizontalAlignment::Left, Ink::Black);
-        x += text_width(&SMALL_FONT, label) + 10;
-    }
-    if let Some((rise, set)) = sun {
-        for (time, up) in [(rise, true), (set, false)] {
-            sun_glyph(&mut t, Point::new(x, y), up, true);
-            x += 11 + 2;
-            let label = format!("{:02}:{:02}", time.0, time.1);
-            pen.text(&mut t, &SMALL_FONT, &label, Point::new(x, y), HorizontalAlignment::Left, Ink::Black);
-            x += text_width(&SMALL_FONT, &label) + 8;
-        }
+    let at = Point::new(r.top_left.x + 2, r.top_left.y + 2);
+    let counter = format!("{n}/{total}");
+    Pen { halo: true }.text(&mut t, &SMALL_FONT, &counter, at, HorizontalAlignment::Left, Ink::Black);
+    if sync_failed {
+        no_wifi_icon(&mut t, at + Point::new(text_width(&SMALL_FONT, &counter) + 8, -1), true);
     }
 }
 
@@ -586,17 +598,6 @@ fn sun_glyph<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, up: bool, plate: b
         (p + Point::new(5, 3), p + Point::new(2, 0), p + Point::new(8, 0))
     };
     let _ = Triangle::new(tip.0, tip.1, tip.2).into_styled(PrimitiveStyle::with_fill(Ink::Black)).draw(t);
-}
-
-/// 9x9 house: roof and walls (room temperature).
-fn house_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, plate: bool) {
-    if plate {
-        let _ = Rectangle::new(p - Point::new(1, 1), Size::new(11, 11)).into_styled(PrimitiveStyle::with_fill(Ink::White)).draw(t);
-    }
-    let line = PrimitiveStyle::with_stroke(Ink::Black, 1);
-    let _ = Triangle::new(p + Point::new(0, 4), p + Point::new(4, 0), p + Point::new(8, 4)).into_styled(line).draw(t);
-    let walls = PrimitiveStyleBuilder::new().stroke_color(Ink::Black).stroke_width(1).fill_color(Ink::White).build();
-    let _ = Rectangle::new(p + Point::new(1, 4), Size::new(7, 5)).into_styled(walls).draw(t);
 }
 
 /// Draws `icon` centred on `center`, inside an `ICON_SIZE` square.
@@ -802,7 +803,7 @@ mod tests {
 
     fn weather(forecast: Option<&[HourSlot]>) -> FrameBuffer {
         let mut fb = FrameBuffer::new(Ink::Green);
-        draw_weather_box(&mut fb, forecast.map(|s| s.iter()), Backdrop::Solid);
+        draw_weather_box(&mut fb, forecast.map(|s| s.iter()), (None, None), None, Backdrop::Solid);
         fb
     }
 
@@ -815,7 +816,7 @@ mod tests {
         let ev = ev.map(refs);
         draw_events_box(
             &mut fb,
-            &EventsInfo { date: "Wed 25 Nov", status: "Tel Aviv 06:00", events: ev.as_deref(), tomorrow: false, sync_failed: false },
+            &EventsInfo { date: "Wed 25 Nov", status: "Tel Aviv 06:00", events: ev.as_deref(), tomorrow: false, sun: None },
             Backdrop::Solid,
         );
         fb
@@ -885,26 +886,23 @@ mod tests {
     fn photo_counter_sits_in_the_top_left_corner() {
         let draw = |n, total| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            draw_photo_counter(&mut fb, n, total, None, (9, 5), None);
+            draw_photo_counter(&mut fb, n, total, false);
             fb
         };
         let fb = draw(3, 10);
         let r = photo_counter_rect();
         untouched_outside(&fb, &r);
-        assert!(r.top_left.x < 20 && r.top_left.y < 20 && r.size.width <= 270 && r.size.height < 30, "{r:?}");
+        assert!(r.top_left.x < 20 && r.top_left.y < 20 && r.size.width < 100 && r.size.height < 30, "{r:?}");
         let drawn = |ink| (0..HEIGHT).any(|y| (0..WIDTH).any(|x| fb.get(x, y) == ink));
         assert!(drawn(Ink::Black) && drawn(Ink::White), "black text with a white outline");
         assert_ne!(fb.as_bytes(), draw(4, 10).as_bytes());
         untouched_outside(&draw(20, 20), &r);
-        // the room temperature after it, inside the same corner
-        let room = |c| {
-            let mut fb = FrameBuffer::new(Ink::Green);
-            draw_photo_counter(&mut fb, 20, 20, Some(c), (23, 59), None);
-            fb
-        };
-        untouched_outside(&room(-10.0), &r);
-        assert_ne!(room(23.4).as_bytes(), draw(20, 20).as_bytes(), "room temperature");
-        assert_ne!(room(23.4).as_bytes(), room(18.0).as_bytes(), "temperature value");
+        // a failed sync: the crossed-out Wi-Fi after it, in red, inside the same corner
+        let mut failed = FrameBuffer::new(Ink::Green);
+        draw_photo_counter(&mut failed, 20, 20, true);
+        untouched_outside(&failed, &r);
+        assert!((0..HEIGHT).any(|y| (0..WIDTH).any(|x| failed.get(x, y) == Ink::Red)));
+        assert!(!(0..HEIGHT).any(|y| (0..WIDTH).any(|x| draw(20, 20).get(x, y) == Ink::Red)));
     }
 
     fn ahead(humidity_pct: Option<u8>, wind_kmh: Option<f32>) -> HourSlot {
@@ -1027,10 +1025,10 @@ mod tests {
     #[test]
     fn the_events_header_fits_at_its_widest() {
         // the date on the left; right to left (see `draw_events_box`) the
-        // place (only without sun times) and the crossed-out Wi-Fi (6 + 16),
-        // 4 px apart; the time and the sun times are in the corner
+        // sunset and sunrise (time, 1, glyph 11, `SUN_GAP` each), 4 px apart
+        let sun = 2 * (text_width(&SMALL_FONT, "00:00") + 1 + 11) + SUN_GAP;
         for day in ["Wed 30 Sep", "Tomorrow"] {
-            let need = PAD + text_width(&TITLE_FONT, day) + 4 + mixed_width("Tel Aviv") + 6 + 16 + PAD;
+            let need = PAD + text_width(&TITLE_FONT, day) + 4 + sun + PAD;
             assert!(need <= EVENTS_W as i32, "{day:?} needs {need} px");
         }
     }
@@ -1100,11 +1098,11 @@ mod tests {
         let s = slots(14.0);
         let ev = events(3);
         let mut fb = FrameBuffer::new(Ink::Green);
-        draw_weather_box(&mut fb, Some(s.iter()), Backdrop::Clear);
+        draw_weather_box(&mut fb, Some(s.iter()), (None, None), None, Backdrop::Clear);
         let ev = refs(&ev);
         draw_events_box(
             &mut fb,
-            &EventsInfo { date: "Wed 25 Nov", status: "x", events: Some(&ev), tomorrow: false, sync_failed: false },
+            &EventsInfo { date: "Wed 25 Nov", status: "x", events: Some(&ev), tomorrow: false, sun: None },
             Backdrop::Clear,
         );
         for r in [weather_rect(), events_rect()] {
@@ -1149,7 +1147,7 @@ mod tests {
         let ev = refs(&ev);
         let draw = |tomorrow| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            let info = EventsInfo { date: "Wed 25 Nov", status: "x", events: Some(&ev), tomorrow, sync_failed: false };
+            let info = EventsInfo { date: "Wed 25 Nov", status: "x", events: Some(&ev), tomorrow, sun: None };
             draw_events_box(&mut fb, &info, Backdrop::Solid);
             fb
         };
@@ -1276,24 +1274,37 @@ mod tests {
     }
 
     #[test]
-    fn the_corner_shows_sunrise_and_sunset() {
+    fn header_shows_sunrise_and_sunset() {
         let draw = |sun| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            draw_photo_counter(&mut fb, 20, 20, Some(-10.0), (23, 59), sun);
+            let info = EventsInfo { date: "Wed 25 Nov", status: "Tel Aviv", events: Some(&[]), tomorrow: false, sun };
+            draw_events_box(&mut fb, &info, Backdrop::Solid);
             fb
         };
         let with = draw(Some(((6, 21), (16, 38))));
-        let r = photo_counter_rect();
-        untouched_outside(&with, &r);
         assert_ne!(with.as_bytes(), draw(None).as_bytes());
-        let yellow = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| with.get(x, y) == Ink::Yellow).count();
-        assert!(yellow > 5, "small sun glyphs");
+        assert!(header_count(&with, Ink::Yellow) > 5, "small sun glyphs");
         assert_ne!(with.as_bytes(), draw(Some(((7, 1), (17, 2)))).as_bytes(), "times are drawn");
-        // the last time ends inside the corner, left of a portrait photo's date
-        let last = (0..r.size.width as i32).rev().find(|&dx| (0..HEIGHT).any(|y| with.get((r.top_left.x + dx) as u32, y) == Ink::Black));
-        let half = (WIDTH - crate::screen::GAP) / 2;
-        let date = photo_date_rect(&Rectangle::new(Point::zero(), Size::new(half, HEIGHT)));
-        assert!(r.top_left.x + last.unwrap() < date.top_left.x + 20, "clear of the left photo's date");
+    }
+
+    #[test]
+    fn the_now_column_shows_the_sync_and_outdoor_slash_room() {
+        let s = slots(14.0);
+        let draw = |temps, synced| {
+            let mut fb = FrameBuffer::new(Ink::Green);
+            draw_weather_box(&mut fb, Some(s.iter()), temps, synced, Backdrop::Solid);
+            fb
+        };
+        let plain = draw((None, None), None);
+        let r = weather_rect();
+        for fb in [draw((Some(-10.0), Some(30.0)), Some((23, 59))), draw((Some(16.0), None), Some((9, 5)))] {
+            untouched_outside(&fb, &r);
+            assert_ne!(fb.as_bytes(), plain.as_bytes());
+        }
+        assert_ne!(draw((Some(16.0), Some(22.0)), None).as_bytes(), draw((Some(16.0), Some(23.0)), None).as_bytes(), "room");
+        assert_ne!(draw((None, None), Some((21, 30))).as_bytes(), draw((None, None), Some((21, 31))).as_bytes(), "sync time");
+        // "16/22" and "Now 21:30" fit the Now column at their widest
+        assert!(text_width(&TEMP_FONT, "-10/30") <= NOW_W && text_width(&SMALL_FONT, "Now 23:59") <= NOW_W);
     }
 
     #[test]

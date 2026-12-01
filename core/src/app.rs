@@ -904,9 +904,9 @@ pub fn compose(
 ) -> FrameBuffer {
     let (today, secs) = tz::to_local(now);
     let now_hm = ((secs / 3600) as u8, (secs % 3600 / 60) as u8);
-    // sunrise/sunset when the weather is known (the place name in the events header when not)
+    // sunrise/sunset when the weather is known (the place name when not)
     let sun = info.forecast.as_ref().and_then(|f| f.sun_on(today)).map(|s| (s.rise, s.set));
-    draw_photo_counter(&mut fb, n, total, r.room_c, now_hm, sun);
+    draw_photo_counter(&mut fb, n, total, sync_failed);
     if let Some(mv) = r.battery_mv {
         draw_battery(&mut fb, battery::shown_percent(mv, r.charging));
     }
@@ -932,14 +932,21 @@ pub fn compose(
     // only what is still ahead: today's events not yet over, else tomorrow's
     let (events, tomorrow) = info.events_for(today);
     let agenda = calendar::agenda(events, tomorrow, now_hm);
-    draw_weather_box(&mut fb, info.forecast.as_ref().and_then(|f| f.window(now)), backdrop);
+    // the Now column: the time of the sync, outdoor (measured while fresh) / room temperature
+    let outdoor = info.forecast.as_ref().and_then(|f| f.measured(now));
+    let synced = (info.fetched_at > 0).then(|| {
+        let secs = tz::to_local(info.fetched_at).1;
+        ((secs / 3600) as u8, (secs % 3600 / 60) as u8)
+    });
+    let forecast = info.forecast.as_ref().and_then(|f| f.window(now));
+    draw_weather_box(&mut fb, forecast, (outdoor, r.room_c), synced, backdrop);
     // unusual humidity or strong wind at the third column (+6 h), in a tab on the box
     if let Some(ahead) = info.forecast.as_ref().and_then(|f| f.window(now)).and_then(|mut w| w.nth(2)) {
         draw_weather_tab(&mut fb, ahead);
     }
     draw_events_box(
         &mut fb,
-        &EventsInfo { date: &today.label(), status, events: agenda.events.as_deref(), tomorrow: agenda.tomorrow, sync_failed },
+        &EventsInfo { date: &today.label(), status, events: agenda.events.as_deref(), tomorrow: agenda.tomorrow, sun },
         backdrop,
     );
     for (name, r) in cfg.spend_people.iter().zip(spend_rects(cfg)) {
@@ -1048,14 +1055,14 @@ mod tests {
 
     /// A forecast without hours or sun times (nothing red on the screen).
     fn forecast() -> Forecast {
-        Forecast { now: "10:00".into(), utc_offset_secs: 7200, start_unix: T0, slots: vec![], sun: vec![] }
+        Forecast { now: "10:00".into(), now_temp_c: None, utc_offset_secs: 7200, start_unix: T0, slots: vec![], sun: vec![] }
     }
 
-    /// The crossed-out Wi-Fi icon is the only red in the events box header here.
+    /// The crossed-out Wi-Fi icon is the only red in the top-left corner.
     fn no_wifi_icon(fb: &FrameBuffer) -> bool {
-        let r = events_rect();
+        let r = crate::layout::photo_counter_rect();
         let (x0, y0) = (r.top_left.x as u32, r.top_left.y as u32);
-        (y0..y0 + 22).any(|y| (x0..x0 + r.size.width).any(|x| fb.get(x, y) == Ink::Red))
+        (y0..y0 + r.size.height).any(|y| (x0..x0 + r.size.width).any(|x| fb.get(x, y) == Ink::Red))
     }
 
     /// 2026-11-25 10:00 Israel time.

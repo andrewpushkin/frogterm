@@ -7,7 +7,7 @@ use crate::spend::{Account, Purchase, Spend};
 use crate::weather::{Forecast, HourSlot, Icon};
 
 /// Bump when the format gains fields, so data from older firmware is fetched again.
-const HEADER: &str = "frogterm-info v5";
+const HEADER: &str = "frogterm-info v6";
 const ICONS: [Icon; 9] =
     [Icon::Clear, Icon::PartlyCloudy, Icon::Cloudy, Icon::Fog, Icon::Drizzle, Icon::Rain, Icon::Showers, Icon::Thunder, Icon::Snow];
 
@@ -69,7 +69,8 @@ impl Info {
         match &self.forecast {
             None => s.push_str("forecast none\n"),
             Some(f) => {
-                s.push_str(&format!("forecast {} {} {}\n", f.utc_offset_secs, f.start_unix, f.now));
+                let measured = f.now_temp_c.map_or("-".into(), |t| t.to_string());
+                s.push_str(&format!("forecast {} {} {measured} {}\n", f.utc_offset_secs, f.start_unix, f.now));
                 for h in &f.slots {
                     let icon = ICONS.iter().position(|&i| i == h.icon).unwrap_or(2);
                     s.push_str(&format!(
@@ -135,10 +136,11 @@ impl Info {
             let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
             match tag {
                 "forecast" if rest != "none" => {
-                    let mut f = rest.splitn(3, ' ');
+                    let mut f = rest.splitn(4, ' ');
                     forecast = Some(Forecast {
                         utc_offset_secs: f.next()?.parse().ok()?,
                         start_unix: f.next()?.parse().ok()?,
+                        now_temp_c: optional(f.next()?)?,
                         now: f.next()?.to_string(),
                         slots: Vec::new(),
                         sun: Vec::new(),
@@ -217,6 +219,7 @@ mod tests {
             date: Date { year: 2026, month: 11, day: 25 },
             forecast: Some(Forecast {
                 now: "13:00".into(),
+                now_temp_c: Some(21.5),
                 utc_offset_secs: 7200,
                 start_unix: 1_795_600_800,
                 slots: icons
@@ -286,13 +289,14 @@ mod tests {
     #[test]
     fn info_from_older_firmware_is_not_used() {
         // v1 had no tomorrow's events, v2 no day/night or sun times, v3 no
-        // humidity or wind, v4 no card spending: fetch again
+        // humidity or wind, v4 no card spending, v5 no measured temperature: fetch again
         let v1 = "frogterm-info v1\nfetched 1795600000\ndate 2026-11-25\nforecast none\nevents 0\n";
         assert_eq!(Info::from_text(v1), None);
         assert_eq!(Info::from_text(&v1.replace("v1", "v2")), None);
         assert_eq!(Info::from_text(&v1.replace("v1", "v3")), None);
         assert_eq!(Info::from_text(&v1.replace("v1", "v4")), None);
-        assert!(info().to_text().starts_with("frogterm-info v5\n"));
+        assert_eq!(Info::from_text(&v1.replace("v1", "v5")), None);
+        assert!(info().to_text().starts_with("frogterm-info v6\n"));
     }
 
     #[test]

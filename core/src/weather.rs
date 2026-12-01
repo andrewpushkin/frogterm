@@ -71,6 +71,8 @@ pub struct SunDay {
 pub struct Forecast {
     /// Local time of the forecast's "current" step (15-minute resolution), `HH:MM`.
     pub now: String,
+    /// The temperature measured at `now` (Open-Meteo's current step).
+    pub now_temp_c: Option<f32>,
     /// Offset of the place's local time from UTC (DST included).
     pub utc_offset_secs: i32,
     /// Unix time of the first slot's hour.
@@ -82,6 +84,15 @@ pub struct Forecast {
 }
 
 impl Forecast {
+    /// The measured temperature while it is at most an hour old at `now`
+    /// (a later redraw from the stored forecast shows the hour's forecast).
+    pub fn measured(&self, now: i64) -> Option<f32> {
+        // `now` is "HH:MM" in the hour that starts the slots
+        let minutes: i64 = self.now.get(3..5).and_then(|m| m.parse().ok()).unwrap_or(0);
+        let at = self.start_unix + minutes * 60;
+        self.now_temp_c.filter(|_| (now - at).abs() <= 3600)
+    }
+
     pub fn sun_on(&self, date: crate::date::Date) -> Option<&SunDay> {
         self.sun.iter().find(|s| s.date == date)
     }
@@ -162,7 +173,8 @@ pub fn parse_forecast(json: &str) -> Result<Forecast> {
             Some(SunDay { date, rise: hm(&d["sunrise"][k])?, set: hm(&d["sunset"][k])? })
         })
         .collect();
-    Ok(Forecast { now, utc_offset_secs, start_unix, slots, sun })
+    let now_temp_c = v["current"]["temperature_2m"].as_f64().map(|t| t as f32);
+    Ok(Forecast { now, now_temp_c, utc_offset_secs, start_unix, slots, sun })
 }
 
 /// `"2026-11-25T13:00"` (local) → Unix time.
@@ -276,6 +288,17 @@ mod tests {
         let order =
             [Icon::Clear, Icon::PartlyCloudy, Icon::Cloudy, Icon::Fog, Icon::Drizzle, Icon::Showers, Icon::Rain, Icon::Snow, Icon::Thunder];
         assert!(order.windows(2).all(|w| w[0].severity() < w[1].severity()), "a thunderstorm above all");
+    }
+
+    #[test]
+    fn the_measured_temperature_counts_for_an_hour() {
+        let f = parse_forecast(FORECAST).unwrap();
+        assert_eq!(f.now_temp_c, Some(21.5));
+        assert_eq!(f.measured(f.start_unix + 600), Some(21.5));
+        assert_eq!(f.measured(f.start_unix + 3600), Some(21.5));
+        assert_eq!(f.measured(f.start_unix + 3601), None, "older: the hour's forecast");
+        let none = Forecast { now_temp_c: None, ..f };
+        assert_eq!(none.measured(none.start_unix), None);
     }
 
     /// `n` consecutive hours from 13:00 (UTC+2), as stored after a fetch.
