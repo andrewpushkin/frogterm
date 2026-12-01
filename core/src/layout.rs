@@ -32,8 +32,8 @@ pub const EVENT_ROWS: usize = 4;
 
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
-pub const EVENTS_W: u32 = 288;
-pub const SPEND_W: u32 = 150;
+pub const EVENTS_W: u32 = 250;
+pub const SPEND_W: u32 = 169;
 pub const WEATHER_W: u32 = 178;
 pub const SPEND_BOXES: usize = 2;
 pub const BOX_H: u32 = 96;
@@ -55,7 +55,8 @@ pub enum Backdrop {
 pub struct EventsInfo<'a> {
     /// e.g. "Wed 25 Nov".
     pub date: &'a str,
-    /// Right side of the header, e.g. "Tel Aviv 06:00".
+    /// Right side of the header when there are no sun times: the place,
+    /// e.g. "Tel Aviv" (empty: nothing).
     pub status: &'a str,
     /// `None` = calendar could not be fetched; empty = nothing (left) today.
     pub events: Option<&'a [&'a DayEvent]>,
@@ -400,35 +401,35 @@ pub fn draw_update_notice(fb: &mut FrameBuffer, text: &str) {
     Pen { halo: true }.text(&mut t, &SMALL_FONT, text, at, HorizontalAlignment::Left, Ink::Black);
 }
 
-/// Where the photo counter and the room temperature go: the screen's
-/// top-left corner.
+/// Where the photo counter, the room temperature and the time go: the
+/// screen's top-left corner.
 pub fn photo_counter_rect() -> Rectangle {
-    const W: u32 = 110; // "20/20", the house and "-10°" plus the outline, with room to spare
+    const W: u32 = 160; // "20/20", the house, "-10°" and "23:59" plus the outline, with room to spare
     const H: u32 = 18;
     Rectangle::new(Point::new(MARGIN as i32 - 2, MARGIN as i32 - 4), Size::new(W, H))
 }
 
-/// Which stored photo is on the screen, e.g. "3/10", and the room
-/// temperature from the device's sensor after a small house: labels without
-/// a box (black, white outline), like the photo's date.
-pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, room_c: Option<f32>) {
+/// Which stored photo is on the screen, e.g. "3/10", the room temperature
+/// from the device's sensor after a small house, and the time the screen was
+/// drawn: labels without a box (black, white outline), like the photo's date.
+pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, room_c: Option<f32>, (h, m): (u8, u8)) {
     let r = photo_counter_rect();
     let mut t = fb.clipped(&r);
     let pen = Pen { halo: true };
-    let at = Point::new(r.top_left.x + 2, r.top_left.y + 2);
-    let counter = format!("{n}/{total}");
-    pen.text(&mut t, &SMALL_FONT, &counter, at, HorizontalAlignment::Left, Ink::Black);
+    let y = r.top_left.y + 2;
+    let mut x = r.top_left.x + 2;
+    let mut labels = vec![format!("{n}/{total}")];
     if let Some(c) = room_c {
-        let x = at.x + text_width(&SMALL_FONT, &counter) + 10;
-        house_icon(&mut t, Point::new(x, at.y), true);
-        pen.text(
-            &mut t,
-            &SMALL_FONT,
-            &format!("{}°", c.round() as i32),
-            Point::new(x + 9 + 2, at.y),
-            HorizontalAlignment::Left,
-            Ink::Black,
-        );
+        labels.push(format!("{}°", c.round() as i32));
+    }
+    labels.push(format!("{h:02}:{m:02}"));
+    for (i, label) in labels.iter().enumerate() {
+        if i == 1 && room_c.is_some() {
+            house_icon(&mut t, Point::new(x, y), true);
+            x += 9 + 2;
+        }
+        pen.text(&mut t, &SMALL_FONT, label, Point::new(x, y), HorizontalAlignment::Left, Ink::Black);
+        x += text_width(&SMALL_FONT, label) + 10;
     }
 }
 
@@ -878,13 +879,13 @@ mod tests {
     fn photo_counter_sits_in_the_top_left_corner() {
         let draw = |n, total| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            draw_photo_counter(&mut fb, n, total, None);
+            draw_photo_counter(&mut fb, n, total, None, (9, 5));
             fb
         };
         let fb = draw(3, 10);
         let r = photo_counter_rect();
         untouched_outside(&fb, &r);
-        assert!(r.top_left.x < 20 && r.top_left.y < 20 && r.size.width <= 110 && r.size.height < 30, "{r:?}");
+        assert!(r.top_left.x < 20 && r.top_left.y < 20 && r.size.width <= 160 && r.size.height < 30, "{r:?}");
         let drawn = |ink| (0..HEIGHT).any(|y| (0..WIDTH).any(|x| fb.get(x, y) == ink));
         assert!(drawn(Ink::Black) && drawn(Ink::White), "black text with a white outline");
         assert_ne!(fb.as_bytes(), draw(4, 10).as_bytes());
@@ -892,7 +893,7 @@ mod tests {
         // the room temperature after it, inside the same corner
         let room = |c| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            draw_photo_counter(&mut fb, 20, 20, Some(c));
+            draw_photo_counter(&mut fb, 20, 20, Some(c), (23, 59));
             fb
         };
         untouched_outside(&room(-10.0), &r);
@@ -972,7 +973,7 @@ mod tests {
         let gap = |a: &Rectangle, b: &Rectangle| b.top_left.x - (a.top_left.x + a.size.width as i32);
         assert_eq!([gap(&e, &c), gap(&c, &d), gap(&d, &w)], [BOX_GAP as i32; 3]);
         let one = spend_rect(0, 1);
-        assert_eq!(gap(&e, &one), gap(&one, &w));
+        assert!((gap(&e, &one) - gap(&one, &w)).abs() <= 1, "centred (to the pixel)");
         let left_margin = e.top_left.x;
         let right_margin = WIDTH as i32 - 1 - w.bottom_right().unwrap().x;
         assert_eq!(left_margin, right_margin, "not symmetric");
@@ -1020,10 +1021,10 @@ mod tests {
     #[test]
     fn the_events_header_fits_at_its_widest() {
         // drawn right to left (see `draw_events_box`): sunset and sunrise
-        // (time, 2, glyph 11, 6 each, then 2), the time, the crossed-out Wi-Fi
-        // (6 + 16); the date on the left, 4 px apart
+        // (time, 2, glyph 11, 6 each, then 2), the crossed-out Wi-Fi (6 +
+        // 16); the date on the left, 4 px apart (the time is in the corner)
         let time = text_width(&SMALL_FONT, "00:00");
-        let right = 2 * (time + 2 + 11 + 6) + 2 + mixed_width("23:59") + 6 + 16;
+        let right = 2 * (time + 2 + 11 + 6) + 2 + 6 + 16;
         for day in ["Wed 30 Sep", "Tomorrow"] {
             let need = PAD + text_width(&TITLE_FONT, day) + 4 + right + PAD;
             assert!(need <= EVENTS_W as i32, "{day:?} needs {need} px");
