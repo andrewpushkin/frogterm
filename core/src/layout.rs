@@ -33,15 +33,18 @@ pub const EVENT_ROWS: usize = 4;
 
 /// The boxes along the bottom edge, left to right: events, a spending box
 /// per person (at most `SPEND_BOXES`), weather.
-pub const EVENTS_W: u32 = 218;
-pub const SPEND_W: u32 = 190;
-pub const WEATHER_W: u32 = 180;
+pub const EVENTS_W: u32 = 240;
+pub const SPEND_W: u32 = 192;
+pub const WEATHER_W: u32 = 166;
 pub const SPEND_BOXES: usize = 2;
-pub const BOX_H: u32 = 95;
+pub const BOX_H: u32 = 93;
 /// Between two boxes.
 const BOX_GAP: u32 = 2;
+/// The corner labels' distance from the screen's edges.
 const MARGIN: u32 = 8;
-const PAD: i32 = 8;
+/// The boxes' distance from the screen's bottom and sides.
+const BOX_MARGIN: u32 = 2;
+const PAD: i32 = 5;
 
 /// How a box sits on the photo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,32 +70,34 @@ pub struct EventsInfo<'a> {
     pub tomorrow: bool,
 }
 
-static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB12_tf>();
+// all text is 14 px (owner's choice): bold for the headings and the labels
+// over the photo, regular for the rows
+static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tf>();
 /// The rows' times and labels: like the titles, not bold.
 static ROW_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
-static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB10_tf>();
-static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf>();
+static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tf>();
+static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_tf>();
 
 // weather box rows (tops, relative to the box)
 /// The three columns (`weather::OFFSETS`): the first one's middle, then the
 /// same step between all of them (the icons evenly apart).
-const FIRST_CX: i32 = 36;
-const COL_STEP: i32 = 60;
+const FIRST_CX: i32 = 29;
+const COL_STEP: i32 = 54;
 /// The first column's text (outdoor / room, e.g. "16/22°") keeps this far
 /// from the box's left edge.
 const EDGE: i32 = 3;
-const HOUR_Y: i32 = 5;
-const ICON_CY: i32 = 34;
-const TEMP_Y: i32 = 50;
-const RAIN_Y: i32 = 75;
+const HOUR_Y: i32 = 3;
+const ICON_CY: i32 = 33;
+const TEMP_Y: i32 = 49;
+const RAIN_Y: i32 = 72;
 // events box rows
 /// The baseline of the header's texts (date, names, amounts, sun times).
 const HEADER_BASE: i32 = 16;
-const RULE_Y: i32 = 20;
+const RULE_Y: i32 = 19;
 /// The rows' baselines: the first one, then `ROW_H` apart. Their text is
 /// big (capitals 14 px) and set close: from `TEXT_TOP` above the baseline,
 /// `TEXT_H` tall (to below the descenders).
-const ROW_BASE: i32 = 36;
+const ROW_BASE: i32 = 35;
 const ROW_H: i32 = 17;
 const TEXT_TOP: i32 = 15;
 const TEXT_H: i32 = 20;
@@ -150,7 +155,7 @@ pub fn event_time_label(e: &DayEvent) -> String {
 
 /// Bottom-left box.
 pub fn events_rect() -> Rectangle {
-    Rectangle::new(Point::new(MARGIN as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(EVENTS_W, BOX_H))
+    Rectangle::new(Point::new(BOX_MARGIN as i32, (HEIGHT - BOX_MARGIN - BOX_H) as i32), Size::new(EVENTS_W, BOX_H))
 }
 
 /// Spending box `i` of `n` (`n` up to `SPEND_BOXES`): side by side, centred
@@ -166,7 +171,7 @@ pub fn spend_rect(i: usize, n: usize) -> Rectangle {
 
 /// Bottom-right box.
 pub fn weather_rect() -> Rectangle {
-    Rectangle::new(Point::new((WIDTH - MARGIN - WEATHER_W) as i32, (HEIGHT - MARGIN - BOX_H) as i32), Size::new(WEATHER_W, BOX_H))
+    Rectangle::new(Point::new((WIDTH - BOX_MARGIN - WEATHER_W) as i32, (HEIGHT - BOX_MARGIN - BOX_H) as i32), Size::new(WEATHER_W, BOX_H))
 }
 
 /// The box outline (and white fill for `Solid`); everything drawn through the
@@ -379,7 +384,7 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
 }
 
 // weather tab: a small white box on the weather box's top edge (right end)
-const TAB_H: u32 = 18;
+const TAB_H: u32 = 20;
 /// Rows the tab shares with the weather box's top border.
 const TAB_OVERLAP: i32 = 2;
 const TAB_PAD: i32 = 5;
@@ -448,8 +453,8 @@ fn wind_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point) {
 /// Where the photo's date goes: the top-right corner of its screen area
 /// (the whole screen, or one half for two tall photos side by side).
 pub fn photo_date_rect(area: &Rectangle) -> Rectangle {
-    const W: u32 = 110; // "30 Sep 2026" plus the outline, with room to spare
-    const H: u32 = 18;
+    const W: u32 = 120; // "30 Sep 2026" plus the outline, with room to spare
+    const H: u32 = 20;
     let right = area.top_left.x + area.size.width as i32 - MARGIN as i32;
     // the screen's top-right corner is the battery's
     let right = if area.top_left.x + area.size.width as i32 >= WIDTH as i32 { right.min(battery_rect().top_left.x) } else { right };
@@ -484,8 +489,8 @@ pub fn draw_update_notice(fb: &mut FrameBuffer, text: &str) {
 /// Where the photo counter (and the crossed-out Wi-Fi) goes: the screen's
 /// top-left corner.
 pub fn photo_counter_rect() -> Rectangle {
-    const W: u32 = 80; // "20/20" and the Wi-Fi icon plus the outline, with room to spare
-    const H: u32 = 18;
+    const W: u32 = 85; // "20/20" and the Wi-Fi icon plus the outline, with room to spare
+    const H: u32 = 20;
     Rectangle::new(Point::new(MARGIN as i32 - 2, MARGIN as i32 - 4), Size::new(W, H))
 }
 
@@ -510,7 +515,7 @@ pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, sync_failed: b
 /// moves left of it).
 pub fn battery_rect() -> Rectangle {
     const W: u32 = 20; // the icon and its white plate
-    const H: u32 = 18;
+    const H: u32 = 20;
     Rectangle::new(Point::new(WIDTH as i32 - MARGIN as i32 + 2 - W as i32, MARGIN as i32 - 4), Size::new(W, H))
 }
 
@@ -519,7 +524,7 @@ pub fn draw_battery(fb: &mut FrameBuffer, pct: u8) {
     let r = battery_rect();
     let mut t = fb.clipped(&r);
     // the icon's middle at the date's text middle
-    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 5), pct, true);
+    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 6), pct, true);
 }
 
 /// The battery warning in place of both boxes, along the bottom edge.

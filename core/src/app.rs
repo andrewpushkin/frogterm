@@ -83,8 +83,8 @@ pub struct State {
 pub const CHARGE_REDRAW_SECS: u64 = 30 * 60;
 
 /// The stored photos' layout, kept with them: 1 plain (no veil), 2 the date
-/// left of the battery. Photos of another layout are replaced.
-pub const STOCK_LAYOUT: u8 = 2;
+/// left of the battery, 3 the date 14 px. Photos of another layout are replaced.
+pub const STOCK_LAYOUT: u8 = 3;
 
 /// Settings the wake logic needs.
 #[derive(Debug, Clone)]
