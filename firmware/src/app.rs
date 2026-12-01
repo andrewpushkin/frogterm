@@ -15,10 +15,12 @@ use frogterm_core::app::{self, Device, Led, Online, Readings, State, Via, Wake};
 use frogterm_core::beep::Tone;
 use frogterm_core::buttons::{Gesture, Press};
 use frogterm_core::calendar::{self, DayEvent, IcsScanner};
-use frogterm_core::config::Config;
+use frogterm_core::config::{Config, SpendLogin};
+use frogterm_core::date::Date;
 use frogterm_core::framebuf::{FrameBuffer, Ink};
 use frogterm_core::info::Info;
 use frogterm_core::photo_list::{after_refresh, PhotoList};
+use frogterm_core::spend::{self, Account, Login, Spend};
 use frogterm_core::weather::{self, Forecast};
 use frogterm_core::{battery, beep, jpeg, schedule, screen, stock, tz};
 
@@ -429,7 +431,7 @@ fn with_rules<T>(cfg: &Config, f: impl FnOnce(&app::Config) -> T) -> T {
         by_cable: crate::ota::flashed_by_cable(),
         place: cfg.label(),
         panel_rest: true,
-        spend: false,
+        spend: !cfg.spend_logins.is_empty(),
     })
 }
 
@@ -533,10 +535,11 @@ fn unix_now() -> Option<i64> {
 fn online(cfg: &Config, net: &mut Net, now: i64, batch: u8, stored_list: Option<PhotoList>) -> Result<Online> {
     let (today, _) = tz::to_local(now);
     let mut store = Store;
-    // weather and calendars download in the background while we do the photos
-    let (forecast, events, batch) = std::thread::scope(|s| -> Result<_> {
+    // weather (then the card spending) and calendars download in the
+    // background while we do the photos
+    let (forecast, accounts, events, batch) = std::thread::scope(|s| -> Result<_> {
         let spawn = |name: &str| std::thread::Builder::new().name(name.into()).stack_size(BG_STACK);
-        let weather = spawn("weather").spawn_scoped(s, || fetch_weather(cfg))?;
+        let weather = spawn("weather").spawn_scoped(s, || (fetch_weather(cfg), fetch_accounts(cfg, today)))?;
         let calendars = spawn("calendars").spawn_scoped(s, || fetch_calendars(cfg, today))?;
         let screens = if batch > 0 {
             let t = std::time::Instant::now();
@@ -548,16 +551,66 @@ fn online(cfg: &Config, net: &mut Net, now: i64, batch: u8, stored_list: Option<
         } else {
             Vec::new()
         };
-        let forecast = weather.join().map_err(|_| anyhow!("weather thread panicked"))?;
+        let (forecast, accounts) = weather.join().map_err(|_| anyhow!("weather thread panicked"))?;
         let forecast = forecast.map_err(|e| log::warn!("weather: {e:#}")).ok();
         let events = calendars.join().map_err(|_| anyhow!("calendar thread panicked"))?;
-        Ok((forecast, events, screens))
+        Ok((forecast, accounts, events, screens))
     })?;
     let (events, calendars_failed) = events;
     // all calendars failing shows as `events: None`; some of them only here
     let missing = if calendars_failed > 0 && events.is_some() { vec!["a calendar"] } else { vec![] };
-    // the card spending is not fetched by the device yet
-    Ok(Online { now, forecast, events, batch, missing, accounts: Vec::new() })
+    Ok(Online { now, forecast, events, batch, missing, accounts })
+}
+
+/// The spending logins one after another, as one account per person.
+fn fetch_accounts(cfg: &Config, today: Date) -> Vec<Account> {
+    spend::by_person(cfg.spend_logins.iter().map(|l| (l.name.clone(), fetch_spend(l, today))))
+}
+
+/// One login's spending; `None` if it failed.
+fn fetch_spend(login: &SpendLogin, today: Date) -> Option<Spend> {
+    let t = Instant::now();
+    let device_id = uuid();
+    let l = Login { user: &login.user, password: &login.password, device_id: &device_id };
+    match login.system.fetch(&mut JsonHttp, &l, today) {
+        Ok(st) => {
+            let s = spend::summarize(&st, today);
+            log::info!(
+                "spending {} ({}): {} cards, to pay {}, without installments {}, {} latest purchases, in {:.1} s",
+                login.name,
+                login.system.name(),
+                st.cards,
+                spend::shekels(s.period),
+                spend::shekels(s.without_installments()),
+                s.last.len(),
+                t.elapsed().as_secs_f32()
+            );
+            Some(s)
+        }
+        Err(e) => {
+            log::warn!("spending {} ({}): {e:#}", login.name, login.system.name());
+            None
+        }
+    }
+}
+
+/// The spending systems' JSON calls over esp-idf's HTTP client.
+struct JsonHttp;
+
+impl spend::Http for JsonHttp {
+    fn post_json(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Vec<u8>> {
+        net::post_json(url, headers, body)
+    }
+}
+
+/// A random UUID (`8-4-4-4-12` hex) from the hardware RNG, for logins that
+/// want a device id.
+fn uuid() -> String {
+    let mut b = [0u8; 16];
+    // SAFETY: fills exactly the 16 bytes of `b`
+    unsafe { esp_idf_svc::sys::esp_fill_random(b.as_mut_ptr().cast(), b.len()) };
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 /// Cached list from flash, re-read from Google when missing or a week old.
