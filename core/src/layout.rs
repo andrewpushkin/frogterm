@@ -50,8 +50,6 @@ pub struct EventsInfo<'a> {
     pub status: &'a str,
     /// Room temperature from the device's sensor (small house icon).
     pub room_c: Option<f32>,
-    /// Battery charge (small battery icon); red below 20 %.
-    pub battery_pct: Option<u8>,
     /// `None` = calendar could not be fetched; empty = nothing (left) today.
     pub events: Option<&'a [&'a DayEvent]>,
     /// `events` are tomorrow's: the header says "Tomorrow" instead of the date.
@@ -227,15 +225,8 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let at = |x: i32, y: i32| o + Point::new(x, y);
     let (day, day_ink) = if info.tomorrow { ("Tomorrow", Ink::Blue) } else { (info.date, Ink::Black) };
     pen.text(&mut t, &TITLE_FONT, day, at(PAD, HEADER_Y), HorizontalAlignment::Left, day_ink);
-    // right side, drawn right to left: battery, room temperature, place + time
+    // right side, drawn right to left: room temperature, place + time
     let mut right = BOX_W as i32 - PAD;
-    if let Some(pct) = info.battery_pct {
-        let label = format!("{pct}%");
-        pen.text(&mut t, &SMALL_FONT, &label, at(right, HEADER_Y + 2), HorizontalAlignment::Right, Ink::Black);
-        right -= text_width(&SMALL_FONT, &label) + 3;
-        battery_icon(&mut t, at(right - 16, HEADER_Y + 3), pct, pen.halo);
-        right -= 16 + 8;
-    }
     if let Some(c) = info.room_c {
         let label = format!("{}°", c.round() as i32);
         pen.text(&mut t, &SMALL_FONT, &label, at(right, HEADER_Y + 2), HorizontalAlignment::Right, Ink::Black);
@@ -365,6 +356,8 @@ pub fn photo_date_rect(area: &Rectangle) -> Rectangle {
     const W: u32 = 110; // "30 Sep 2026" plus the outline, with room to spare
     const H: u32 = 18;
     let right = area.top_left.x + area.size.width as i32 - MARGIN as i32;
+    // the screen's top-right corner is the battery's
+    let right = if area.top_left.x + area.size.width as i32 >= WIDTH as i32 { right.min(battery_rect().top_left.x - 2) } else { right };
     Rectangle::new(Point::new(right - W as i32, area.top_left.y + MARGIN as i32 - 4), Size::new(W, H))
 }
 
@@ -407,6 +400,27 @@ pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8) {
     let mut t = fb.clipped(&r);
     let at = Point::new(r.top_left.x + 2, r.top_left.y + 2);
     Pen { halo: true }.text(&mut t, &SMALL_FONT, &format!("{n}/{total}"), at, HorizontalAlignment::Left, Ink::Black);
+}
+
+/// Where the battery goes: the screen's top-right corner (the photo's date
+/// moves left of it).
+pub fn battery_rect() -> Rectangle {
+    const W: u32 = 60; // icon + "100%" plus the outline, with room to spare
+    const H: u32 = 18;
+    Rectangle::new(Point::new(WIDTH as i32 - MARGIN as i32 + 2 - W as i32, MARGIN as i32 - 4), Size::new(W, H))
+}
+
+/// Battery icon and charge, e.g. "87%": a small label without a box, like
+/// the photo counter; the icon's fill is red below 20 %.
+pub fn draw_battery(fb: &mut FrameBuffer, pct: u8) {
+    let r = battery_rect();
+    let mut t = fb.clipped(&r);
+    let pen = Pen { halo: true };
+    let right = r.top_left.x + r.size.width as i32 - 2;
+    let label = format!("{pct}%");
+    pen.text(&mut t, &SMALL_FONT, &label, Point::new(right, r.top_left.y + 2), HorizontalAlignment::Right, Ink::Black);
+    let icon_x = right - text_width(&SMALL_FONT, &label) - 3 - 16;
+    battery_icon(&mut t, Point::new(icon_x, r.top_left.y + 4), pct, pen.halo);
 }
 
 /// Width of `s` in the small labels' font (the counter, the update line).
@@ -696,7 +710,6 @@ mod tests {
                 date: "Wed 25 Nov",
                 status: "Tel Aviv 06:00",
                 room_c: None,
-                battery_pct: None,
                 events: ev.as_deref(),
                 tomorrow: false,
                 sun: None,
@@ -761,8 +774,9 @@ mod tests {
             untouched_outside(&fb, &corner);
             let drawn = |ink| (0..HEIGHT).any(|y| (0..WIDTH).any(|x| fb.get(x, y) == ink));
             assert!(drawn(Ink::Black) && drawn(Ink::White), "black text with a white outline");
-            // right-aligned to the photo's right edge, at the top
-            assert!(corner.top_left.y < 20 && area.top_left.x + area.size.width as i32 - corner.bottom_right().unwrap().x < 20);
+            // right-aligned to the photo's right edge (left of the battery), at the top
+            let room = area.top_left.x + area.size.width as i32 - corner.bottom_right().unwrap().x;
+            assert!(corner.top_left.y < 20 && room < 20 + battery_rect().size.width as i32);
         }
     }
 
@@ -934,7 +948,6 @@ mod tests {
                 date: "Wed 25 Nov",
                 status: "x",
                 room_c: None,
-                battery_pct: None,
                 events: Some(&ev),
                 tomorrow: false,
                 sun: None,
@@ -969,13 +982,12 @@ mod tests {
         }
     }
 
-    fn header(room_c: Option<f32>, battery_pct: Option<u8>) -> FrameBuffer {
+    fn header(room_c: Option<f32>) -> FrameBuffer {
         let mut fb = FrameBuffer::new(Ink::Green);
         let info = EventsInfo {
             date: "Wed 25 Nov",
             status: "Tel Aviv 06:00",
             room_c,
-            battery_pct,
             events: Some(&[]),
             tomorrow: false,
             sun: None,
@@ -995,12 +1007,10 @@ mod tests {
     }
 
     #[test]
-    fn header_shows_room_temperature_and_battery() {
-        let plain = header(None, None);
-        assert_ne!(header(Some(23.4), None).as_bytes(), plain.as_bytes(), "room temperature");
-        assert_ne!(header(None, Some(87)).as_bytes(), plain.as_bytes(), "battery");
-        assert_ne!(header(Some(23.4), Some(87)).as_bytes(), header(Some(23.4), Some(30)).as_bytes(), "battery level");
-        assert_ne!(header(Some(23.4), None).as_bytes(), header(Some(18.0), None).as_bytes(), "temperature value");
+    fn header_shows_room_temperature() {
+        let plain = header(None);
+        assert_ne!(header(Some(23.4)).as_bytes(), plain.as_bytes(), "room temperature");
+        assert_ne!(header(Some(23.4)).as_bytes(), header(Some(18.0)).as_bytes(), "temperature value");
     }
 
     #[test]
@@ -1013,7 +1023,6 @@ mod tests {
                 date: "Wed 25 Nov",
                 status: "x",
                 room_c: None,
-                battery_pct: None,
                 events: Some(&ev),
                 tomorrow,
                 sun: None,
@@ -1029,9 +1038,40 @@ mod tests {
     }
 
     #[test]
-    fn low_battery_is_red() {
-        assert!(header_count(&header(None, Some(10)), Ink::Red) > 3);
-        assert_eq!(header_count(&header(None, Some(90)), Ink::Red), 0);
+    fn battery_sits_in_the_top_right_corner() {
+        let draw = |pct| {
+            let mut fb = FrameBuffer::new(Ink::Green);
+            draw_battery(&mut fb, pct);
+            fb
+        };
+        let r = battery_rect();
+        assert!(WIDTH as i32 - r.bottom_right().unwrap().x < 12 && r.top_left.y < 20 && r.size.height < 30, "{r:?}");
+        let count = |fb: &FrameBuffer, ink| (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) == ink).count();
+        for pct in [0, 9, 87, 100] {
+            let fb = draw(pct);
+            untouched_outside(&fb, &r);
+            assert!(count(&fb, Ink::Black) > 0 && count(&fb, Ink::White) > 0, "black on a white outline");
+        }
+        // the widest label, icon (16 + its white plate) included, fits
+        assert!(text_width(&SMALL_FONT, "100%") + 3 + 16 + 1 + 2 < r.size.width as i32);
+        assert_ne!(draw(87).as_bytes(), draw(30).as_bytes(), "battery level");
+        assert!(count(&draw(10), Ink::Red) > 3, "low battery is red");
+        assert_eq!(count(&draw(90), Ink::Red), 0);
+    }
+
+    #[test]
+    fn the_photo_date_leaves_the_corner_to_the_battery() {
+        let half = (WIDTH - crate::screen::GAP) / 2;
+        let full = Rectangle::new(Point::zero(), Size::new(WIDTH, HEIGHT));
+        let right = Rectangle::new(Point::new((WIDTH - half) as i32, 0), Size::new(half, HEIGHT));
+        let left = Rectangle::new(Point::zero(), Size::new(half, HEIGHT));
+        let b = battery_rect();
+        for area in [full, right] {
+            let d = photo_date_rect(&area);
+            assert!(d.bottom_right().unwrap().x < b.top_left.x, "{d:?} left of {b:?}");
+        }
+        // the left photo's date stays in its corner
+        assert_eq!(photo_date_rect(&left).bottom_right().unwrap().x, half as i32 - MARGIN as i32 - 1);
     }
 
     fn icon_fb(icon: Icon, night: Option<f32>) -> FrameBuffer {
@@ -1103,7 +1143,6 @@ mod tests {
                 date: "Wed 25 Nov",
                 status: "19:10",
                 room_c: None,
-                battery_pct: None,
                 events: Some(&[]),
                 tomorrow: false,
                 sun,

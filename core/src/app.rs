@@ -13,7 +13,7 @@ use crate::dither::{dither_area, veil_inks};
 use crate::framebuf::FrameBuffer;
 use crate::info::Info;
 use crate::layout::{
-    draw_events_box, draw_photo_counter, draw_photo_date, draw_weather_box, draw_weather_tab, events_rect, weather_rect, Backdrop,
+    draw_battery, draw_events_box, draw_photo_counter, draw_photo_date, draw_weather_box, draw_weather_tab, events_rect, weather_rect, Backdrop,
     EventsInfo,
 };
 use crate::schedule::{self, UpdatePlan, WakePlan};
@@ -61,9 +61,10 @@ pub struct State {
     /// Settings mode ended: a full sync (as after a green press) is due at
     /// the next wake that is not early.
     pub pending_sync: bool,
-    /// The stored photos are plain (the boxes' veil is added when shown);
-    /// false: stored by an older firmware, lightened under the boxes — a new
-    /// batch replaces them at the next update.
+    /// The stored photos have this firmware's layout (`STOCK_LAYOUT`: plain,
+    /// the boxes' veil added when shown; the date left of the battery);
+    /// false: stored by an older firmware — a new batch replaces them at the
+    /// next update.
     pub plain_stock: bool,
     /// The firmware version that ran last ("" before the first).
     pub firmware: String,
@@ -76,6 +77,10 @@ pub struct State {
 
 /// On the charger the battery on the screen is brought up to date this often.
 pub const CHARGE_REDRAW_SECS: u64 = 30 * 60;
+
+/// The stored photos' layout, kept with them: 1 plain (no veil), 2 the date
+/// left of the battery. Photos of another layout are replaced.
+pub const STOCK_LAYOUT: u8 = 2;
 
 /// Settings the wake logic needs.
 #[derive(Debug, Clone)]
@@ -851,6 +856,9 @@ pub fn compose(
     update: Option<&str>,
 ) -> FrameBuffer {
     draw_photo_counter(&mut fb, n, total);
+    if let Some(mv) = r.battery_mv {
+        draw_battery(&mut fb, battery::shown_percent(mv, r.charging));
+    }
     if let Some(text) = update {
         crate::layout::draw_update_notice(&mut fb, text);
     }
@@ -886,7 +894,6 @@ pub fn compose(
             date: &today.label(),
             status: &status,
             room_c: r.room_c,
-            battery_pct: r.battery_mv.map(|mv| battery::shown_percent(mv, r.charging)),
             events: agenda.events.as_deref(),
             tomorrow: agenda.tomorrow,
             sun,

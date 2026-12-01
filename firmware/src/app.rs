@@ -79,7 +79,7 @@ impl Nvs {
                 _ => None,
             },
             pending_sync: nvs.get_u8("pending_sync")? == Some(1),
-            plain_stock: nvs.get_u8("plain_stock")? == Some(1),
+            plain_stock: nvs.get_u8("stock_layout")? == Some(app::STOCK_LAYOUT),
             firmware: {
                 let mut buf = [0u8; 48];
                 nvs.get_str("fw_version", &mut buf)?.unwrap_or_default().to_string()
@@ -114,7 +114,7 @@ impl Nvs {
         let _ = nvs.set_u8("sync_failed", u8::from(s.sync_failed));
         let _ = nvs.set_u8("ready_beep", s.ready_beep.map_or(0, |ok| if ok { 1 } else { 2 }));
         let _ = nvs.set_u8("pending_sync", u8::from(s.pending_sync));
-        let _ = nvs.set_u8("plain_stock", u8::from(s.plain_stock));
+        let _ = nvs.set_u8("stock_layout", if s.plain_stock { app::STOCK_LAYOUT } else { 0 });
         let _ = nvs.set_str("fw_version", &s.firmware);
         if let Some(t) = s.updated_at {
             let _ = nvs.set_i64("updated_at", t);

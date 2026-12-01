@@ -747,7 +747,7 @@ const STATE_HEADER: &str = "frogterm-state v1";
 /// The device's NVS state as text (out/state.txt).
 fn state_to_text(s: &State) -> String {
     format!(
-        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nplain_stock {}\nfirmware {}\nupdated {}\ncharge_at {}\n",
+        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nstock_layout {}\nfirmware {}\nupdated {}\ncharge_at {}\n",
         s.target,
         s.attempt,
         s.stock_count,
@@ -757,7 +757,7 @@ fn state_to_text(s: &State) -> String {
         u8::from(s.sync_failed),
         s.ready_beep.map_or("-", |ok| if ok { "ok" } else { "error" }),
         u8::from(s.pending_sync),
-        u8::from(s.plain_stock),
+        if s.plain_stock { app::STOCK_LAYOUT } else { 0 },
         if s.firmware.is_empty() { "-" } else { &s.firmware },
         s.updated_at.map_or("-".into(), |t| t.to_string()),
         s.charge_at.map_or("-".into(), |t| t.to_string())
@@ -782,7 +782,7 @@ fn state_from_text(text: &str) -> Option<State> {
             "sync_failed" => s.sync_failed = v == "1",
             "ready_beep" => s.ready_beep = if v == "-" { None } else { Some(v == "ok") },
             "pending_sync" => s.pending_sync = v == "1",
-            "plain_stock" => s.plain_stock = v == "1",
+            "stock_layout" => s.plain_stock = v.parse() == Ok(app::STOCK_LAYOUT),
             "firmware" => s.firmware = if v == "-" { String::new() } else { v.to_string() },
             "updated" => s.updated_at = if v == "-" { None } else { Some(v.parse().ok()?) },
             "charge_at" => s.charge_at = if v == "-" { None } else { Some(v.parse().ok()?) },
