@@ -27,6 +27,7 @@ pub mod settings_screen;
 pub mod settings_upload;
 pub mod sha256;
 pub mod sht4x;
+pub mod spend;
 pub mod stock;
 pub mod text;
 pub mod tz;
