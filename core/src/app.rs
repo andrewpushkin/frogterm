@@ -485,8 +485,7 @@ fn redraw_photo(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Readi
     dev.led(Led::On);
     let shown = match (now, dev.load_screen(state.current)) {
         (Some(now), Some(photo)) => {
-            let info =
-                dev.load_info().unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
+            let info = dev.load_info().unwrap_or(Info::empty(tz::to_local(now).0));
             let fb = compose(
                 cfg,
                 photo,
@@ -671,7 +670,7 @@ fn browse(
     let slot = buttons::browse(state.current, state.stock_count, dir).ok_or_else(|| anyhow!("no stored photos"))?;
     let photo = dev.load_screen(slot).ok_or_else(|| anyhow!("stored photo {slot} unreadable"))?;
     log::info!("{dir:?}: stored photo {} of {}", slot + 1, state.stock_count);
-    let info = stored_info.unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
+    let info = stored_info.unwrap_or(Info::empty(tz::to_local(now).0));
     let fb = compose(cfg, photo, &info, now, r, (slot + 1, state.stock_count), state.sync_failed, update_notice(state, now).as_deref());
     dev.show(fb)?;
     state.current = slot;
@@ -687,7 +686,7 @@ fn browse(
 fn show_current(dev: &mut impl Device, state: &mut State, cfg: &Config, now: Option<i64>, r: Readings, sync_failed: bool) {
     let Some(now) = now else { return };
     let Some(photo) = dev.load_screen(state.current) else { return };
-    let info = dev.load_info().unwrap_or(Info { fetched_at: 0, date: tz::to_local(now).0, forecast: None, events: None, tomorrow: None });
+    let info = dev.load_info().unwrap_or(Info::empty(tz::to_local(now).0));
     let fb = compose(cfg, photo, &info, now, r, (state.current + 1, state.stock_count), sync_failed, update_notice(state, now).as_deref());
     match dev.show(fb) {
         Ok(()) => state.last_refresh = Some(now),
@@ -848,7 +847,7 @@ pub fn fresh_info(now: i64, forecast: Option<Forecast>, events: Option<(Vec<DayE
         Some((a, b)) => (Some(a), Some(b)),
         None => stored_events,
     };
-    Info { fetched_at: now, date: today, forecast: forecast.or(stored_forecast), events, tomorrow }
+    Info { fetched_at: now, date: today, forecast: forecast.or(stored_forecast), events, tomorrow, spend: None }
 }
 
 /// Puts one downloaded photo (`rgb`, sized to `area`) into a screen: lightened
