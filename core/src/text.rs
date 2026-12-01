@@ -5,7 +5,7 @@
 //! algorithm: split into runs, put them in visual (left-to-right drawing) order,
 //! and reverse Hebrew runs.
 //!
-//! The font is Rubik SemiBold (Latin, Cyrillic and Hebrew in one design),
+//! The font is Rubik Regular, 18 px (Latin, Cyrillic and Hebrew in one design),
 //! rasterized to 1 bit at build time (`build.rs`).
 
 use embedded_graphics::prelude::*;
@@ -138,6 +138,70 @@ pub fn mixed_width(text: &str) -> i32 {
 
 /// Walks the glyphs of `text` in visual order with their x offset, calling
 /// `draw` for each; returns the total width.
+/// Draws `text` like `draw_mixed` (the same bidi order), with its baseline at
+/// `base`, but its Latin-1 pieces (letters, digits, punctuation, spaces)
+/// through `latin`: another font, which draws a piece with its baseline at
+/// a point and returns its width. Cyrillic, Hebrew and ₪ come from the
+/// built-in font. Returns the width.
+pub fn draw_with_latin<D: DrawTarget<Color = Ink>>(
+    target: &mut D,
+    text: &str,
+    base: Point,
+    ink: Ink,
+    latin: &mut dyn FnMut(&mut D, &str, Point) -> i32,
+) -> i32 {
+    let top = base - Point::new(0, ASCENT);
+    let mut x = 0;
+    for run in visual_runs(text) {
+        let mut piece = String::new();
+        for ch in run.text.chars() {
+            if u32::from(ch) < 0x100 {
+                piece.push(ch);
+                continue;
+            }
+            if !piece.is_empty() {
+                x += latin(target, &piece, base + Point::new(x, 0));
+                piece.clear();
+            }
+            if let Some(g) = glyph(ch) {
+                let origin = top + Point::new(x + g.x, g.y);
+                let pixels = (0..g.h).flat_map(move |row| (0..g.w).map(move |col| (row, col))).filter_map(move |(row, col)| {
+                    let bit = row * g.w + col;
+                    let on = font::BITS[g.bits + bit / 8] & (0x80 >> (bit % 8)) != 0;
+                    on.then(|| Pixel(origin + Point::new(col as i32, row as i32), ink))
+                });
+                let _ = target.draw_iter(pixels);
+                x += g.advance;
+            }
+        }
+        if !piece.is_empty() {
+            x += latin(target, &piece, base + Point::new(x, 0));
+        }
+    }
+    x
+}
+
+/// Width `draw_with_latin` would draw; `latin` measures a Latin-1 piece.
+pub fn width_with_latin(text: &str, latin: &dyn Fn(&str) -> i32) -> i32 {
+    let mut x = 0;
+    for run in visual_runs(text) {
+        let mut piece = String::new();
+        for ch in run.text.chars() {
+            if u32::from(ch) < 0x100 {
+                piece.push(ch);
+                continue;
+            }
+            if !piece.is_empty() {
+                x += latin(&piece);
+                piece.clear();
+            }
+            x += glyph(ch).map_or(0, |g| g.advance);
+        }
+        x += if piece.is_empty() { 0 } else { latin(&piece) };
+    }
+    x
+}
+
 fn layout_glyphs(text: &str, mut draw: impl FnMut(&Glyph, i32)) -> i32 {
     let mut x = 0;
     for run in visual_runs(text) {
@@ -209,21 +273,29 @@ mod tests {
     }
 
     #[test]
-    fn text_is_bold_strokes_two_pixels_wide() {
-        // a vertical stroke ("l", "ו") is at least 2 px wide on every row it inks
-        for text in ["l", "ו", "Н"] {
-            let mut fb = FrameBuffer::new(Ink::White);
-            draw_mixed(&mut fb, text, Point::new(10, 10), Ink::Black);
-            let rows: Vec<Vec<u32>> = (10..30).map(|y| (8..30).filter(|&x| fb.get(x, y) == Ink::Black).collect()).collect();
-            assert!(rows.iter().any(|r| !r.is_empty()), "{text}: nothing drawn");
-            for r in rows.iter().filter(|r| !r.is_empty()) {
-                assert!(r.len() >= 2, "{text}: a 1 px wide stroke {r:?}");
-            }
-        }
+    fn latin_pieces_go_to_the_other_font_the_rest_is_built_in() {
+        // the "other font": every Latin-1 piece 10 px per character, recorded
+        let mut pieces = Vec::new();
+        let mut fb = FrameBuffer::new(Ink::White);
+        let w = draw_with_latin(&mut fb, "₪100 Дзюдо 6", Point::new(10, 30), Ink::Black, &mut |_, p, at| {
+            pieces.push((p.to_string(), at));
+            10 * p.chars().count() as i32
+        });
+        assert_eq!(pieces[0], ("100 ".to_string(), Point::new(10 + glyph('₪').unwrap().advance, 30)), "after ₪, on the baseline");
+        assert_eq!(pieces.last().unwrap().0, " 6");
+        assert!((10..30).any(|y| (10..20).any(|x| fb.get(x, y) == Ink::Black)), "₪ drawn built-in");
+        assert_eq!(w, width_with_latin("₪100 Дзюдо 6", &|p| 10 * p.chars().count() as i32));
+        // Hebrew keeps its visual order: the words come reversed, the spaces through `latin`
+        let mut latin = Vec::new();
+        draw_with_latin(&mut FrameBuffer::new(Ink::White), "קפה 6", Point::new(0, 30), Ink::Black, &mut |_, p, _| {
+            latin.push(p.to_string());
+            10
+        });
+        assert_eq!(latin, ["6", " "], "right to left: the number first, then the space, then the word");
     }
 
     #[test]
-    fn bold_letters_do_not_run_into_each_other() {
+    fn letters_do_not_run_into_each_other() {
         // "ll": a blank column between the two strokes
         let mut fb = FrameBuffer::new(Ink::White);
         let w = draw_mixed(&mut fb, "ll", Point::new(10, 10), Ink::Black) as u32;

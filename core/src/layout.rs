@@ -23,7 +23,7 @@ use crate::calendar::DayEvent;
 use crate::date::Date;
 use crate::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
 use crate::spend::{shekels, Spend};
-use crate::text::{draw_mixed, is_rtl, mixed_width, ASCENT};
+use crate::text::{draw_mixed, draw_with_latin, is_rtl, width_with_latin, ASCENT};
 use crate::weather::{HourSlot, Icon};
 
 /// Icons are drawn inside an `ICON_SIZE`×`ICON_SIZE` square.
@@ -68,6 +68,8 @@ pub struct EventsInfo<'a> {
 }
 
 static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB12_tf>();
+/// The rows' times and labels: like the titles, not bold.
+static ROW_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR12_tf>();
 static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB10_tf>();
 static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB18_tf>();
 
@@ -225,6 +227,31 @@ impl Pen {
         let _ = font.render_aligned(s, pos, VerticalPosition::Baseline, align, FontColor::Transparent(ink), t);
     }
 
+    /// Row text (event titles, amounts, merchants, the place), not bold:
+    /// Latin in `ROW_FONT` like the labels, Cyrillic, Hebrew and ₪ in the
+    /// events' font; `pos` on the baseline.
+    fn row<D: DrawTarget<Color = Ink>>(self, t: &mut D, s: &str, pos: Point, ink: Ink) {
+        let draw = |t: &mut D, at: Point, ink: Ink| {
+            draw_with_latin(t, s, at, ink, &mut |t, piece, p| {
+                let _ = ROW_FONT.render_aligned(
+                    piece,
+                    p,
+                    VerticalPosition::Baseline,
+                    HorizontalAlignment::Left,
+                    FontColor::Transparent(ink),
+                    t,
+                );
+                text_width(&ROW_FONT, piece)
+            })
+        };
+        if self.halo {
+            for (dx, dy) in OUTLINE {
+                draw(t, pos + Point::new(dx, dy), Ink::White);
+            }
+        }
+        draw(t, pos, ink);
+    }
+
     /// `mixed` with `pos` on the text's baseline.
     fn mixed_on<D: DrawTarget<Color = Ink>>(self, t: &mut D, s: &str, pos: Point, ink: Ink) {
         self.mixed(t, s, pos - Point::new(0, ASCENT), ink);
@@ -311,7 +338,7 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
                 right -= 11 + SUN_GAP;
             }
         }
-        None => pen.mixed_on(&mut t, info.status, at(right - mixed_width(info.status), HEADER_BASE), Ink::Black),
+        None => pen.row(&mut t, info.status, at(right - row_width(info.status), HEADER_BASE), Ink::Black),
     }
     let _ = Line::new(at(PAD, RULE_Y), at(r.size.width as i32 - PAD, RULE_Y))
         .into_styled(PrimitiveStyle::with_stroke(Ink::Black, 1))
@@ -329,21 +356,21 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
         Some(e) => e,
     };
     // titles start just after the widest possible time label
-    let title_x = PAD + text_width(&TITLE_FONT, "00:00-00:00") + 6;
+    let title_x = PAD + text_width(&ROW_FONT, "00:00-00:00") + 6;
     let shown = if events.len() > EVENT_ROWS { EVENT_ROWS - 1 } else { events.len() };
     for (i, e) in events.iter().take(shown).enumerate() {
         let y = ROW_Y + ROW_H * i as i32;
         let time = event_time_label(e);
         let ink = if e.start.is_some() { Ink::Black } else { Ink::Red };
-        pen.text_on(&mut t, &TITLE_FONT, &time, at(PAD, y + ASCENT), HorizontalAlignment::Left, ink);
+        pen.text_on(&mut t, &ROW_FONT, &time, at(PAD, y + ASCENT), HorizontalAlignment::Left, ink);
         // titles are clipped at the box edge
         let row = Rectangle::new(at(title_x, y), Size::new(r.size.width - title_x as u32 - PAD as u32, ROW_H as u32));
-        pen.mixed(&mut t.clipped(&row), &e.title, at(title_x, y), Ink::Black);
+        pen.row(&mut t.clipped(&row), &e.title, at(title_x, y + ASCENT), Ink::Black);
     }
     if shown < events.len() {
         let y = ROW_Y + ROW_H * shown as i32;
         let more = format!("+{} more", events.len() - shown);
-        pen.text_on(&mut t, &TITLE_FONT, &more, at(title_x, y + ASCENT), HorizontalAlignment::Left, Ink::Blue);
+        pen.text_on(&mut t, &ROW_FONT, &more, at(title_x, y + ASCENT), HorizontalAlignment::Left, Ink::Blue);
     }
 }
 
@@ -545,30 +572,35 @@ pub fn draw_spend_box(fb: &mut FrameBuffer, r: &Rectangle, name: &str, spend: Op
     };
     let Some(s) = spend else {
         title(&mut t, right - x);
-        pen.text_on(&mut t, &TITLE_FONT, "unavailable", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
+        pen.text_on(&mut t, &ROW_FONT, "unavailable", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
         return;
     };
     // the name, and the next debit at the right
     let total = shekels(s.period);
-    let total_w = mixed_width(&total);
-    pen.mixed_on(&mut t, &total, at(right - total_w, HEADER_BASE), Ink::Black);
+    let total_w = row_width(&total);
+    pen.row(&mut t, &total, at(right - total_w, HEADER_BASE), Ink::Black);
     title(&mut t, right - total_w - 6 - x);
     // the debit without installments
     let rest = shekels(s.without_installments());
-    pen.text_on(&mut t, &TITLE_FONT, "w/o inst.", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
-    pen.mixed(&mut t, &rest, at(right - mixed_width(&rest), ROW_Y), Ink::Black);
+    pen.text_on(&mut t, &ROW_FONT, "w/o inst.", at(x, ROW_Y + ASCENT), HorizontalAlignment::Left, Ink::Black);
+    pen.row(&mut t, &rest, at(right - row_width(&rest), ROW_Y + ASCENT), Ink::Black);
     // the latest purchases: amounts at the left edge, the merchants after the widest
     let amounts: Vec<String> = s.last.iter().map(|p| shekels(p.amount)).collect();
-    let amount_w = amounts.iter().map(|a| mixed_width(a)).max().unwrap_or(0);
+    let amount_w = amounts.iter().map(|a| row_width(a)).max().unwrap_or(0);
     for (k, (p, amount)) in s.last.iter().zip(&amounts).enumerate() {
         let y = ROW_Y + ROW_H * (k as i32 + 1);
-        pen.mixed(&mut t, amount, at(x, y), Ink::Black);
+        pen.row(&mut t, amount, at(x, y + ASCENT), Ink::Black);
         // a Hebrew name too long for its place loses its end, not its start
         let mx = x + amount_w + 6;
-        let w = mixed_width(&p.merchant);
+        let w = row_width(&p.merchant);
         let from = if w > right - mx && is_rtl(&p.merchant) { right - w } else { mx };
-        pen.mixed(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(from, y), Ink::Black);
+        pen.row(&mut t.clipped(&cell(mx, y, right - mx)), &p.merchant, at(from, y + ASCENT), Ink::Black);
     }
+}
+
+/// Width of row text (`Pen::row`).
+fn row_width(s: &str) -> i32 {
+    width_with_latin(s, &|piece| text_width(&ROW_FONT, piece))
 }
 
 /// Width of `s` in the small labels' font (the counter, the update line).

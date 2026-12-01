@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
 
 const FONT: &str = "fonts/Rubik-wght.ttf";
-/// SemiBold: the lightest weight whose stems stay 2 px wide at this size.
-const WEIGHT: f32 = 600.0;
+/// Regular, not bold, like the Helvetica Regular it is drawn beside (`text::draw_with_latin`).
+const WEIGHT: f32 = 400.0;
 /// Line height in pixels (ascent + descent).
 const SIZE_PX: f32 = 18.0;
 
