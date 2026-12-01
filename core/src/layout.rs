@@ -1043,15 +1043,8 @@ mod tests {
         let ev = refs(&ev);
         let draw = |tomorrow| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            let info = EventsInfo {
-                date: "Wed 25 Nov",
-                status: "x",
-                room_c: None,
-                events: Some(&ev),
-                tomorrow,
-                sun: None,
-                sync_failed: false,
-            };
+            let info =
+                EventsInfo { date: "Wed 25 Nov", status: "x", room_c: None, events: Some(&ev), tomorrow, sun: None, sync_failed: false };
             draw_events_box(&mut fb, &info, Backdrop::Solid);
             fb
         };
@@ -1071,7 +1064,8 @@ mod tests {
         };
         let r = battery_rect();
         assert!(WIDTH as i32 - r.bottom_right().unwrap().x < 12 && r.top_left.y < 20 && r.size.height < 30, "{r:?}");
-        let count = |fb: &FrameBuffer, ink| (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) == ink).count();
+        let count =
+            |fb: &FrameBuffer, ink| (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| fb.get(x, y) == ink).count();
         let drawn = |fb: &FrameBuffer| WIDTH as usize * HEIGHT as usize - count(fb, Ink::Blue);
         for pct in [0, 9, 87, 100] {
             let fb = draw(pct);

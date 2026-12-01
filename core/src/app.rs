@@ -13,8 +13,8 @@ use crate::dither::{dither_area, veil_inks};
 use crate::framebuf::FrameBuffer;
 use crate::info::Info;
 use crate::layout::{
-    draw_battery, draw_events_box, draw_photo_counter, draw_photo_date, draw_weather_box, draw_weather_tab, events_rect, weather_rect, Backdrop,
-    EventsInfo,
+    draw_battery, draw_events_box, draw_photo_counter, draw_photo_date, draw_weather_box, draw_weather_tab, events_rect, weather_rect,
+    Backdrop, EventsInfo,
 };
 use crate::schedule::{self, UpdatePlan, WakePlan};
 use crate::settings_screen::draw_settings_screen;
