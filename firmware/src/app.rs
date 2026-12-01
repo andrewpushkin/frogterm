@@ -243,6 +243,7 @@ impl Device for Reterminal<'_> {
         }
         net.stop();
         tick("downloads done");
+        log_heap("downloads done");
         Ok(fetched)
     }
 }
@@ -261,6 +262,10 @@ fn run_inner() -> Result<std::convert::Infallible> {
     // a crash restarts the chip at once; without this pause a crash that
     // repeats would re-download and re-store a photo batch every minute
     // (flash wear, battery). Buttons still wake it.
+    // the last panic, logged on every wake while RTC memory holds it
+    if let Some((wakes, text)) = crate::crash::last() {
+        log::error!("last panic ({wakes} wakes ago): {text}");
+    }
     if let Some(why) = crate::sleep::crash_reset() {
         log::error!("restarted after a crash ({why}), pausing {} min", CRASH_PAUSE_SECS / 60);
         crate::board::set_led(Led::Off);
@@ -515,13 +520,17 @@ fn settings_mode(dev: &mut Reterminal, state: &mut State, via: Via, gestures: &R
 
 /// Free memory, for diagnosing out-of-memory crashes.
 fn log_heap(stage: &str) {
-    use esp_idf_svc::sys::{heap_caps_get_free_size, heap_caps_get_largest_free_block, MALLOC_CAP_INTERNAL, MALLOC_CAP_SPIRAM};
+    use esp_idf_svc::sys::{
+        heap_caps_get_free_size, heap_caps_get_largest_free_block, heap_caps_get_minimum_free_size, MALLOC_CAP_INTERNAL, MALLOC_CAP_SPIRAM,
+    };
     unsafe {
         log::info!(
-            "heap @{stage}: internal {} KB free (largest {} KB), PSRAM {} KB free",
+            "heap @{stage}: internal {} KB free (largest {} KB, lowest yet {} KB), PSRAM {} KB free (lowest yet {} KB)",
             heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024,
             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024,
-            heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024
+            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024,
+            heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024,
+            heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM) / 1024
         );
     }
 }
@@ -570,12 +579,14 @@ fn fetch_accounts(cfg: &Config, today: Date) -> Vec<Account> {
 
 /// One login's spending; `None` if it failed.
 fn fetch_spend(login: &SpendLogin, today: Date) -> Option<Spend> {
+    log_heap(&format!("spending {} start", login.name));
     let t = Instant::now();
     let device_id = uuid();
     let l = Login { user: &login.user, password: &login.password, device_id: &device_id };
     match login.system.fetch(&mut JsonHttp, &l, today) {
         Ok(st) => {
             let s = spend::summarize(&st, today);
+            log_heap(&format!("spending {} done", login.name));
             log::info!(
                 "spending {} ({}): {} cards, to pay {}, without installments {}, {} latest purchases, in {:.1} s",
                 login.name,
@@ -600,7 +611,10 @@ struct JsonHttp;
 
 impl spend::Http for JsonHttp {
     fn post_json(&mut self, url: &str, headers: &[(&str, &str)], body: &str) -> Result<Vec<u8>> {
-        net::post_json(url, headers, body)
+        let reply = net::post_json(url, headers, body)?;
+        let path = url.split('/').skip(3).collect::<Vec<_>>().join("/");
+        log_heap(&format!("{path}: {} KB", reply.len() / 1024));
+        Ok(reply)
     }
 }
 

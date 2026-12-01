@@ -2,6 +2,7 @@
 
 mod app;
 mod board;
+mod crash;
 mod epd;
 mod net;
 mod ota;
@@ -15,6 +16,7 @@ mod store;
 fn main() {
     esp_idf_svc::sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
+    crash::install();
     stacks_in_psram();
     app::run()
 }
