@@ -87,6 +87,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unusual_byte_groupings)] // grouped as REG08's fields
     fn charger_status_says_if_it_charges() {
         assert!(!charging(0b000_00_100), "power good, not charging");
         assert!(charging(0b001_01_100), "pre-charge");

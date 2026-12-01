@@ -48,6 +48,8 @@ struct Options {
     /// The PC has no sensors: pretend values to preview the header.
     room_c: Option<f32>,
     battery_pct: Option<u8>,
+    /// Pretend the charger charges (the battery is drawn again every 30 min).
+    charging: bool,
     /// No window: one wake (power-on, or this button / hold), then exit.
     once: Option<Option<Gesture>>,
     /// Skip the e-paper rest between refreshes.
@@ -68,6 +70,7 @@ fn usage() -> ! {
          --seed N         fixed random seed (same photos every run)\n\
          --room C         pretend room temperature (the PC has no sensor)\n\
          --battery P      pretend battery percentage\n\
+         --charging       pretend the charger charges (battery drawn again every 30 min)\n\
          --no-rest        refresh at once, without the panel's rest between refreshes\n\
          --once [BUTTON]  no window: one wake (power-on, or BUTTON = green, next,\n\
          \x20                previous; hold-green, hold-next = the settings screen;\n\
@@ -111,6 +114,7 @@ pub fn main(args: &[String]) -> Result<()> {
         seed: None,
         room_c: None,
         battery_pct: None,
+        charging: false,
         once: None,
         no_rest: false,
     };
@@ -124,6 +128,7 @@ pub fn main(args: &[String]) -> Result<()> {
             "--opacity" => o.opacity = Some(it.next().and_then(|v| v.parse().ok()).filter(|&v| v <= 100).unwrap_or_else(|| usage())),
             "--room" => o.room_c = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage())),
             "--battery" => o.battery_pct = Some(it.next().and_then(|v| v.parse().ok()).filter(|&v| v <= 100).unwrap_or_else(|| usage())),
+            "--charging" => o.charging = true,
             "--seed" => o.seed = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage())),
             "--once" => o.once = Some(it.next_if(|v| !v.starts_with("--")).map(|v| parse_once(v).unwrap_or_else(|| usage()))),
             _ => usage(),
@@ -254,6 +259,7 @@ struct Emulated {
     panel_rest: bool,
     room_c: Option<f32>,
     battery_mv: Option<u32>,
+    charging: bool,
     ui: Arc<window::Shared>,
     /// The settings page's server, started the first time settings mode opens.
     server: Option<Server>,
@@ -271,6 +277,7 @@ impl Emulated {
             panel_rest: !o.no_rest,
             room_c: o.room_c,
             battery_mv: o.battery_pct.map(battery_mv_for),
+            charging: o.charging,
             cfg,
             ui,
             server: None,
@@ -344,7 +351,7 @@ impl Emulated {
             show_boxes: cfg.show_boxes,
             firmware: "",
         };
-        let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c };
+        let readings = Readings { now: self.clock(), battery_mv: self.battery_mv, room_c: self.room_c, charging: self.charging };
         f(self, &rules, readings)
     }
 
@@ -740,7 +747,7 @@ const STATE_HEADER: &str = "frogterm-state v1";
 /// The device's NVS state as text (out/state.txt).
 fn state_to_text(s: &State) -> String {
     format!(
-        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nplain_stock {}\nfirmware {}\nupdated {}\n",
+        "{STATE_HEADER}\ntarget {}\nattempt {}\nstock {}\nseen {}\nrefreshed {}\ncurrent {}\nsync_failed {}\nready_beep {}\npending_sync {}\nplain_stock {}\nfirmware {}\nupdated {}\ncharge_at {}\n",
         s.target,
         s.attempt,
         s.stock_count,
@@ -752,7 +759,8 @@ fn state_to_text(s: &State) -> String {
         u8::from(s.pending_sync),
         u8::from(s.plain_stock),
         if s.firmware.is_empty() { "-" } else { &s.firmware },
-        s.updated_at.map_or("-".into(), |t| t.to_string())
+        s.updated_at.map_or("-".into(), |t| t.to_string()),
+        s.charge_at.map_or("-".into(), |t| t.to_string())
     )
 }
 
@@ -777,6 +785,7 @@ fn state_from_text(text: &str) -> Option<State> {
             "plain_stock" => s.plain_stock = v == "1",
             "firmware" => s.firmware = if v == "-" { String::new() } else { v.to_string() },
             "updated" => s.updated_at = if v == "-" { None } else { Some(v.parse().ok()?) },
+            "charge_at" => s.charge_at = if v == "-" { None } else { Some(v.parse().ok()?) },
             _ => {}
         }
     }
@@ -831,6 +840,7 @@ mod tests {
             plain_stock: true,
             firmware: "112".into(),
             updated_at: Some(1_795_888_200),
+            charge_at: Some(1_795_591_800),
         };
         assert_eq!(state_from_text(&state_to_text(&s)), Some(s));
         assert_eq!(state_from_text(&state_to_text(&State::default())), Some(State::default()));

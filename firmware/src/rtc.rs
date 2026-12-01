@@ -1,12 +1,13 @@
 //! I2C0 (SDA 19, SCL 20): PCF8563 real-time clock (kept in UTC) and the
-//! SHT4x room temperature/humidity sensor.
+//! SHT4x room temperature/humidity sensor; on E1002 boards from V1.2 also
+//! the SY6974B battery charger.
 
 use anyhow::Result;
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::gpio::{InputPin, OutputPin};
 use esp_idf_svc::hal::i2c::{I2c, I2cConfig, I2cDriver};
 use esp_idf_svc::hal::units::Hertz;
-use frogterm_core::{pcf8563, sht4x};
+use frogterm_core::{battery, pcf8563, sht4x};
 
 const ADDR: u8 = 0x51;
 /// I2C timeout in FreeRTOS ticks (1 tick = 1 ms).
@@ -36,6 +37,14 @@ impl<'d> Rtc<'d> {
         let mut b = [0u8; 6];
         self.i2c.read(sht4x::ADDR, &mut b, TIMEOUT)?;
         Ok(sht4x::decode(b))
+    }
+
+    /// The charger's status register (`battery::charging`); an error on a
+    /// board whose charger has no I2C.
+    pub fn charger_status(&mut self) -> Result<u8> {
+        let mut stat = [0u8];
+        self.i2c.write_read(battery::CHARGER_ADDR, &[battery::CHARGER_STATUS_REG], &mut stat, TIMEOUT)?;
+        Ok(stat[0])
     }
 
     pub fn write(&mut self, unix: i64) -> Result<()> {

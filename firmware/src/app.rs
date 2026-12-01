@@ -20,7 +20,7 @@ use frogterm_core::framebuf::{FrameBuffer, Ink};
 use frogterm_core::info::Info;
 use frogterm_core::photo_list::{after_refresh, PhotoList};
 use frogterm_core::weather::{self, Forecast};
-use frogterm_core::{beep, jpeg, schedule, screen, stock, tz};
+use frogterm_core::{battery, beep, jpeg, schedule, screen, stock, tz};
 
 use crate::board::Board;
 use crate::epd::Epd;
@@ -85,6 +85,7 @@ impl Nvs {
                 nvs.get_str("fw_version", &mut buf)?.unwrap_or_default().to_string()
             },
             updated_at: nvs.get_i64("updated_at")?,
+            charge_at: nvs.get_i64("charge_at")?,
         };
         let cfg = crate::settings::load(&nvs);
         Ok((Nvs { nvs, last_ap }, state, cfg))
@@ -121,6 +122,10 @@ impl Nvs {
         if let Some(t) = s.last_refresh {
             let _ = nvs.set_i64("refreshed", t);
         }
+        let _ = match s.charge_at {
+            Some(t) => nvs.set_i64("charge_at", t),
+            None => nvs.remove("charge_at").map(|_| ()),
+        };
         if let Some((bssid, channel)) = self.last_ap {
             let mut b = [0u8; 7];
             b[..6].copy_from_slice(&bssid);
@@ -298,6 +303,18 @@ fn run_inner() -> Result<std::convert::Infallible> {
         None
     });
     log::info!("room {room:?} (°C, %RH)");
+    // read before the early-wake check: on the charger the device wakes
+    // every 30 min to draw the battery again
+    let charging = match rtc.charger_status() {
+        Ok(stat) => {
+            log::info!("charger status {stat:#04x}: charging {}", battery::charging(stat));
+            battery::charging(stat)
+        }
+        Err(e) => {
+            log::info!("no I2C charger: {e:#}");
+            false
+        }
+    };
     log::info!("RTC {rtc_now:?}");
 
     // left held 10 s: the boxes on or off and the photo drawn again; while
@@ -329,10 +346,13 @@ fn run_inner() -> Result<std::convert::Infallible> {
 
     // woke early: straight back to sleep, before powering anything up. At
     // the end of the panel's rest: LED off and the final beep (ready)
-    if let Some(e) = app::early_wake(wake, rtc_now, &mut state) {
+    let charge_at = state.charge_at;
+    if let Some(e) = app::early_wake(wake, rtc_now, &mut state, charging) {
         log::info!("woke early, sleeping {} s more", e.secs);
         if let Some(tones) = e.beep {
             crate::board::play(tones);
+        }
+        if e.beep.is_some() || state.charge_at != charge_at {
             nvs.save(&state);
         }
         crate::board::set_led(e.led);
@@ -363,12 +383,12 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let secs = match (next, &cfg) {
         (Next::Settings(via), _) => settings_mode(&mut dev, &mut state, via, &gestures),
         (Next::Wake(wake), Some(cfg)) => {
-            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0) };
+            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0), charging };
             with_rules(cfg, |rules| app::run(&mut dev, &mut state, rules, wake, readings))
         }
         // the photo on the panel again, with or without the boxes; nothing else
         (Next::BoxesToggled, Some(cfg)) => {
-            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0) };
+            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0), charging };
             with_rules(cfg, |rules| app::redraw(&mut dev, &mut state, rules, readings))
         }
         (Next::Wake(_) | Next::BoxesToggled, None) => schedule::when_time_unknown(), // not reached: no settings open settings mode

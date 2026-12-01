@@ -45,7 +45,7 @@ pub fn next_update(now: i64, times: &[(u8, u8)]) -> i64 {
 }
 
 /// Waking up to this much early still counts as on time.
-const EARLY_SLACK_SECS: i64 = 120;
+pub const EARLY_SLACK_SECS: i64 = 120;
 
 /// After a timer wake: `None` = time unknown → update now.
 pub fn on_timer_wake(now: Option<i64>, target: i64) -> WakePlan {

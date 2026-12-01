@@ -69,7 +69,13 @@ pub struct State {
     pub firmware: String,
     /// When a new firmware first ran (the screen says so for 24 h).
     pub updated_at: Option<i64>,
+    /// On the charger: when the photo on the panel is drawn again with the
+    /// battery level then (every `CHARGE_REDRAW_SECS`, once more when full).
+    pub charge_at: Option<i64>,
 }
+
+/// On the charger the battery on the screen is brought up to date this often.
+pub const CHARGE_REDRAW_SECS: u64 = 30 * 60;
 
 /// Settings the wake logic needs.
 #[derive(Debug, Clone)]
@@ -156,6 +162,9 @@ pub struct Readings {
     pub now: Option<i64>,
     pub battery_mv: Option<u32>,
     pub room_c: Option<f32>,
+    /// The charger charges the battery (false when full, off power, or
+    /// unknown: a board without the I2C charger).
+    pub charging: bool,
 }
 
 /// What one Wi-Fi session brought.
@@ -210,8 +219,13 @@ pub struct EarlyWake {
 /// For a timer wake before the planned update; once the panel's rest is over
 /// the device is ready: LED off and the pending final beep (taken from
 /// `state`, which then needs saving).
-pub fn early_wake(wake: Wake, now: Option<i64>, state: &mut State) -> Option<EarlyWake> {
+/// `None` too when the battery is to be drawn again (`charge_redraw_due`).
+pub fn early_wake(wake: Wake, now: Option<i64>, state: &mut State, charging: bool) -> Option<EarlyWake> {
+    if charge_redraw_due(wake, now, state) {
+        return None;
+    }
     let secs = sleep_early(wake, now, state)?;
+    let secs = watch_charge(state, now, charging, false, secs);
     let (led, secs) = led_while_asleep(now, state, secs);
     let beep = if led == Led::Off { state.ready_beep.take().map(final_beep) } else { None };
     Some(EarlyWake { secs, led, beep })
@@ -242,14 +256,21 @@ pub fn run(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r
         log::info!("firmware {} runs for the first time", cfg.firmware);
         dev.save_state(state);
     }
-    if let Some(e) = early_wake(wake, r.now, state) {
+    let charge_at = state.charge_at;
+    if let Some(e) = early_wake(wake, r.now, state, r.charging) {
         log::info!("woke {} s early", sleep_early(wake, r.now, state).unwrap_or(e.secs));
         if let Some(tones) = e.beep {
             dev.beep(tones);
+        }
+        if e.beep.is_some() || state.charge_at != charge_at {
             dev.save_state(state);
         }
         dev.led(e.led);
         return e.secs;
+    }
+    if charge_redraw_due(wake, r.now, state) {
+        log::info!("on the charger: the battery drawn again");
+        return redraw_photo(dev, state, cfg, r, false);
     }
     // a press while the panel still rests: busy, the press is ignored
     if let (Wake::Button(p), Some(left)) = (wake, r.now.filter(|_| cfg.panel_rest).and_then(|now| resting(now, state))) {
@@ -261,7 +282,10 @@ pub fn run(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r
     // the beep that says "I saw the press" came when the button went down
     // (the device plays it while it watches the button, see `HoldSounds`)
     dev.led(Led::On);
+    let refreshed = state.last_refresh;
     let (secs, now, outcome) = run_lit(dev, state, cfg, wake, r);
+    let drawn = state.last_refresh != refreshed;
+    let secs = watch_charge(state, dev.clock().or(now), r.charging, drawn, secs);
     match outcome {
         Outcome::Done => state.ready_beep = Some(true),
         Outcome::Failed => state.ready_beep = Some(false),
@@ -406,6 +430,39 @@ pub fn panel_resting(cfg: &Config, state: &State, now: Option<i64>) -> Option<u6
 /// panel drawn again, with or without them. No Wi-Fi, no other photo.
 /// Returns the seconds to sleep.
 pub fn redraw(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Readings) -> u64 {
+    redraw_photo(dev, state, cfg, r, true)
+}
+
+/// A timer wake on the charger, at `state.charge_at`, before the planned
+/// update (the panel not resting): the battery is to be drawn again.
+fn charge_redraw_due(wake: Wake, now: Option<i64>, state: &State) -> bool {
+    let Some(now) = now else { return false };
+    wake == Wake::Timer
+        && sleep_early(wake, Some(now), state).is_some()
+        && state.charge_at.is_some_and(|t| t - now <= schedule::EARLY_SLACK_SECS)
+        && resting(now, state).is_none()
+}
+
+/// On the charger: the next battery redraw planned (or kept), and `secs`
+/// shortened to wake for it. Off the charger a redraw planned still comes
+/// (it shows the battery full), unless the panel was just `drawn`.
+fn watch_charge(state: &mut State, now: Option<i64>, charging: bool, drawn: bool, secs: u64) -> u64 {
+    let Some(now) = now else { return secs };
+    state.charge_at = match (charging, state.charge_at) {
+        (true, Some(t)) if !drawn && t > now => Some(t),
+        (true, _) => Some(now + CHARGE_REDRAW_SECS as i64),
+        (false, _) if drawn => None,
+        (false, at) => at,
+    };
+    match state.charge_at {
+        Some(t) => secs.min((t - now).max(60) as u64),
+        None => secs,
+    }
+}
+
+/// The photo on the panel drawn again (current battery, weather, events);
+/// with `beep` the final beep says if that worked (a redraw asked for).
+fn redraw_photo(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Readings, beep: bool) -> u64 {
     let now = r.now.or_else(|| dev.clock());
     dev.led(Led::On);
     let shown = match (now, dev.load_screen(state.current)) {
@@ -438,8 +495,12 @@ pub fn redraw(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Reading
             false
         }
     };
-    state.ready_beep = Some(shown);
+    if beep {
+        state.ready_beep = Some(shown);
+    }
     let secs = now.map_or_else(schedule::when_time_unknown, |now| (state.target - now).max(1) as u64);
+    // tried: also a photo that could not be drawn ends the charge wakes
+    let secs = watch_charge(state, now, r.charging, true, secs);
     let (led, secs) = led_while_asleep(now, state, secs);
     if led == Led::Off {
         if let Some(ok) = state.ready_beep.take() {
@@ -825,7 +886,7 @@ pub fn compose(
             date: &today.label(),
             status: &status,
             room_c: r.room_c,
-            battery_pct: r.battery_mv.map(battery::percent),
+            battery_pct: r.battery_mv.map(|mv| battery::shown_percent(mv, r.charging)),
             events: agenda.events.as_deref(),
             tomorrow: agenda.tomorrow,
             sun,
@@ -963,7 +1024,11 @@ mod tests {
     }
 
     fn at(now: i64) -> Readings {
-        Readings { now: Some(now), battery_mv: Some(4000), room_c: Some(22.0) }
+        Readings { now: Some(now), battery_mv: Some(4000), room_c: Some(22.0), charging: false }
+    }
+
+    fn charging(now: i64) -> Readings {
+        Readings { charging: true, ..at(now) }
     }
 
     /// A device with stored screens 0..n and fresh info.
@@ -1250,6 +1315,55 @@ mod tests {
         assert_eq!(dev.shown, vec![Some(1), Some(2)]);
         assert_eq!(dev.leds.last(), Some(&Led::Off), "no rest, nothing to wait for");
         assert_eq!(dev.beeps, vec!["ok", "ok"], "ready at once: the final beep right away");
+    }
+
+    #[test]
+    fn on_the_charger_the_device_comes_back_in_30_minutes() {
+        let (mut dev, mut st) = stocked(3);
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Next), charging(T0));
+        assert_eq!(st.charge_at, Some(T0 + CHARGE_REDRAW_SECS as i64));
+        // the wake at the end of the panel's rest sleeps until then
+        let e = early_wake(Wake::Timer, Some(T0 + 180), &mut st, true).expect("early");
+        assert_eq!(e.secs, CHARGE_REDRAW_SECS - 180);
+        // off the charger: no extra wakes
+        let (mut dev, mut st) = stocked(3);
+        run(&mut dev, &mut st, &cfg(), Wake::Button(Press::Next), at(T0));
+        assert_eq!(st.charge_at, None);
+    }
+
+    #[test]
+    fn a_charge_wake_draws_the_same_photo_again_with_the_battery_now() {
+        let (mut dev, mut st) = stocked(3);
+        (st.current, st.target, st.last_refresh, st.charge_at) = (1, T0 + 10 * 3600, Some(T0 - 1800), Some(T0));
+        assert!(early_wake(Wake::Timer, Some(T0), &mut st.clone(), true).is_none(), "not back to sleep");
+        let secs = run(&mut dev, &mut st, &cfg(), Wake::Timer, Readings { battery_mv: Some(3700), ..charging(T0) });
+        assert_eq!(dev.shown, vec![Some(1)], "the photo on the panel, not a new one");
+        assert!(dev.online_calls.is_empty(), "no Wi-Fi");
+        assert!(dev.beeps.is_empty(), "silent");
+        assert_eq!((st.current, st.last_refresh, st.target), (1, Some(T0), T0 + 10 * 3600));
+        assert_eq!(st.charge_at, Some(T0 + CHARGE_REDRAW_SECS as i64), "and again in 30 minutes");
+        assert_eq!(secs, schedule::PANEL_REST_SECS as u64, "busy while the panel rests");
+        assert_eq!(dev.saved, Some(st));
+    }
+
+    #[test]
+    fn charged_full_the_battery_is_drawn_once_more_then_no_more_charge_wakes() {
+        let (mut dev, mut st) = stocked(3);
+        (st.target, st.last_refresh, st.charge_at) = (T0 + 10 * 3600, Some(T0 - 1800), Some(T0));
+        run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0));
+        assert_eq!(dev.shown.len(), 1, "shows full");
+        assert_eq!(st.charge_at, None);
+        let e = early_wake(Wake::Timer, Some(T0 + 180), &mut st, false).expect("early");
+        assert_eq!(e.secs, 10 * 3600 - 180, "until the planned update");
+    }
+
+    #[test]
+    fn the_charger_done_between_charge_wakes_still_gets_the_last_one() {
+        let (_, mut st) = stocked(3);
+        (st.target, st.last_refresh, st.charge_at) = (T0 + 10 * 3600, Some(T0 - 180), Some(T0 + 1620));
+        let e = early_wake(Wake::Timer, Some(T0), &mut st, false).expect("early");
+        assert_eq!(e.secs, 1620);
+        assert_eq!(st.charge_at, Some(T0 + 1620));
     }
 
     #[test]
