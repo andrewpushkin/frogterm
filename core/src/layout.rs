@@ -514,7 +514,7 @@ pub fn draw_photo_counter(fb: &mut FrameBuffer, n: u8, total: u8, sync_failed: b
 /// Where the battery goes: the screen's top-right corner (the photo's date
 /// moves left of it).
 pub fn battery_rect() -> Rectangle {
-    const W: u32 = 20; // the icon and its white plate
+    const W: u32 = BATTERY_W as u32 + 4; // the icon and its white plate
     const H: u32 = 20;
     Rectangle::new(Point::new(WIDTH as i32 - MARGIN as i32 + 2 - W as i32, MARGIN as i32 - 4), Size::new(W, H))
 }
@@ -524,8 +524,14 @@ pub fn draw_battery(fb: &mut FrameBuffer, pct: u8) {
     let r = battery_rect();
     let mut t = fb.clipped(&r);
     // the icon's middle at the date's text middle
-    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 6), pct, true);
+    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 4), pct, true);
 }
+
+/// The battery icon's body (as tall as the 14 px text), and its tip.
+const BATTERY_BODY: (i32, i32) = (24, 12);
+const BATTERY_TIP: (i32, i32) = (3, 6);
+/// The whole icon's width (body and tip).
+const BATTERY_W: i32 = BATTERY_BODY.0 + BATTERY_TIP.0;
 
 /// The battery warning in place of both boxes, along the bottom edge.
 pub fn low_battery_rect() -> Rectangle {
@@ -622,18 +628,25 @@ fn text_width(font: &FontRenderer, s: &str) -> i32 {
     font.get_rendered_dimensions(s, Point::zero(), VerticalPosition::Top).map_or(0, |d| d.advance.x)
 }
 
-/// 16x8 battery: outline, nub, fill by charge (green, red below 20 %).
+/// 27x12 battery (`BATTERY_BODY`, `BATTERY_TIP`): outline, tip, fill by charge (green, red below 20 %).
 fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, plate: bool) {
+    let ((bw, bh), (tw, th)) = (BATTERY_BODY, BATTERY_TIP);
     if plate {
-        let _ = Rectangle::new(p - Point::new(1, 1), Size::new(18, 10)).into_styled(PrimitiveStyle::with_fill(Ink::White)).draw(t);
+        let _ = Rectangle::new(p - Point::new(1, 1), Size::new((BATTERY_W + 2) as u32, (bh + 2) as u32))
+            .into_styled(PrimitiveStyle::with_fill(Ink::White))
+            .draw(t);
     }
     let body = PrimitiveStyleBuilder::new().stroke_color(Ink::Black).stroke_width(1).fill_color(Ink::White).build();
-    let _ = Rectangle::new(p, Size::new(14, 8)).into_styled(body).draw(t);
-    let _ = Rectangle::new(p + Point::new(14, 2), Size::new(2, 4)).into_styled(PrimitiveStyle::with_fill(Ink::Black)).draw(t);
-    let w = (12 * u32::from(pct.min(100)) + 50) / 100;
+    let _ = Rectangle::new(p, Size::new(bw as u32, bh as u32)).into_styled(body).draw(t);
+    let _ = Rectangle::new(p + Point::new(bw, (bh - th) / 2), Size::new(tw as u32, th as u32))
+        .into_styled(PrimitiveStyle::with_fill(Ink::Black))
+        .draw(t);
+    // the charge inside the outline, a pixel from it
+    let full = (bw - 4) as u32;
+    let w = (full * u32::from(pct.min(100)) + 50) / 100;
     if w > 0 {
         let ink = if pct < 20 { Ink::Red } else { Ink::Green };
-        let _ = Rectangle::new(p + Point::new(1, 1), Size::new(w, 6)).into_styled(PrimitiveStyle::with_fill(ink)).draw(t);
+        let _ = Rectangle::new(p + Point::new(2, 2), Size::new(w, (bh - 4) as u32)).into_styled(PrimitiveStyle::with_fill(ink)).draw(t);
     }
 }
 
@@ -1254,8 +1267,8 @@ mod tests {
         for pct in [0, 9, 87, 100] {
             let fb = draw(pct);
             assert!(count(&fb, Ink::Black) > 0 && count(&fb, Ink::White) > 0, "black on a white plate");
-            // only the icon (16x8) on its plate (18x10): no digits, nothing cut off
-            assert_eq!(drawn(&fb), 18 * 10, "{pct}%");
+            // only the icon (27x12) on its plate (29x14): no digits, nothing cut off
+            assert_eq!(drawn(&fb), 29 * 14, "{pct}%");
             assert!((0..HEIGHT).all(|y| (0..WIDTH).all(|x| inside(&r, x, y) || fb.get(x, y) == Ink::Blue)));
         }
         assert_ne!(draw(87).as_bytes(), draw(30).as_bytes(), "battery level");
