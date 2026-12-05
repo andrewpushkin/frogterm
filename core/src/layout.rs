@@ -77,6 +77,8 @@ static TITLE_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB14_t
 static ROW_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
 static SMALL_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
 static TEMP_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvR14_tf>();
+/// The days left inside the battery icon.
+static BATTERY_FONT: FontRenderer = FontRenderer::new::<fonts::u8g2_font_helvB10_tf>();
 
 // weather box rows (tops, relative to the box)
 /// The three columns (`weather::OFFSETS`): the first one's middle, then the
@@ -519,17 +521,19 @@ pub fn battery_rect() -> Rectangle {
     Rectangle::new(Point::new(WIDTH as i32 - MARGIN as i32 + 2 - W as i32, MARGIN as i32 - 4), Size::new(W, H))
 }
 
-/// The battery icon, filled by `pct` (no digits): green, red below 20 %.
-pub fn draw_battery(fb: &mut FrameBuffer, pct: u8) {
+/// The battery icon, filled by `pct`: green, red below 20 %; over the fill
+/// the days left (`battery::History::days_left`), e.g. "23d", once known.
+pub fn draw_battery(fb: &mut FrameBuffer, pct: u8, days: Option<u16>) {
     let r = battery_rect();
     let mut t = fb.clipped(&r);
     // the icon's middle at the date's text middle
-    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 4), pct, true);
+    battery_icon(&mut t, Point::new(r.top_left.x + 2, r.top_left.y + 10 - BATTERY_BODY.1 / 2), pct, days, true);
 }
 
-/// The battery icon's body (as tall as the 14 px text), and its tip.
-const BATTERY_BODY: (i32, i32) = (24, 12);
-const BATTERY_TIP: (i32, i32) = (3, 6);
+/// The battery icon's body (a little taller than the 14 px text, wide
+/// enough for "99d" over the fill), and its tip.
+const BATTERY_BODY: (i32, i32) = (44, 16);
+const BATTERY_TIP: (i32, i32) = (3, 8);
 /// The whole icon's width (body and tip).
 const BATTERY_W: i32 = BATTERY_BODY.0 + BATTERY_TIP.0;
 
@@ -628,9 +632,9 @@ fn text_width(font: &FontRenderer, s: &str) -> i32 {
     font.get_rendered_dimensions(s, Point::zero(), VerticalPosition::Top).map_or(0, |d| d.advance.x)
 }
 
-/// 27x12 battery (`BATTERY_BODY`, `BATTERY_TIP`): outline, tip, fill by charge (green, red below 20 %);
-/// full, the tip is green too.
-fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, plate: bool) {
+/// 47x16 battery (`BATTERY_BODY`, `BATTERY_TIP`): outline, tip, fill by charge (green, red below 20 %);
+/// full, the tip is green too; the `days` left in the middle.
+fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, days: Option<u16>, plate: bool) {
     let ((bw, bh), (tw, th)) = (BATTERY_BODY, BATTERY_TIP);
     if plate {
         let _ = Rectangle::new(p - Point::new(1, 1), Size::new((BATTERY_W + 2) as u32, (bh + 2) as u32))
@@ -650,6 +654,18 @@ fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, plate:
     if w > 0 {
         let ink = if pct < 20 { Ink::Red } else { Ink::Green };
         let _ = Rectangle::new(p + Point::new(2, 2), Size::new(w, (bh - 4) as u32)).into_styled(PrimitiveStyle::with_fill(ink)).draw(t);
+    }
+    if let Some(days) = days {
+        // a pixel below the middle: the digits' box has room for descenders
+        let mid = p + Point::new(bw / 2, bh / 2 + 1);
+        let _ = BATTERY_FONT.render_aligned(
+            format!("{days}d").as_str(),
+            mid,
+            VerticalPosition::Center,
+            HorizontalAlignment::Center,
+            FontColor::Transparent(Ink::Black),
+            t,
+        );
     }
 }
 
@@ -1259,7 +1275,7 @@ mod tests {
         // blue: an ink the icon does not use
         let draw = |pct| {
             let mut fb = FrameBuffer::new(Ink::Blue);
-            draw_battery(&mut fb, pct);
+            draw_battery(&mut fb, pct, None);
             fb
         };
         let r = battery_rect();
@@ -1270,15 +1286,24 @@ mod tests {
         for pct in [0, 9, 87, 100] {
             let fb = draw(pct);
             assert!(count(&fb, Ink::Black) > 0 && count(&fb, Ink::White) > 0, "black on a white plate");
-            // only the icon (27x12) on its plate (29x14): no digits, nothing cut off
-            assert_eq!(drawn(&fb), 29 * 14, "{pct}%");
+            // only the icon (47x16) on its plate (49x18): nothing cut off
+            assert_eq!(drawn(&fb), 49 * 18, "{pct}%");
             assert!((0..HEIGHT).all(|y| (0..WIDTH).all(|x| inside(&r, x, y) || fb.get(x, y) == Ink::Blue)));
         }
         assert_ne!(draw(87).as_bytes(), draw(30).as_bytes(), "battery level");
+        // the days left over the fill, once known
+        let with_days = |pct, days| {
+            let mut fb = FrameBuffer::new(Ink::Blue);
+            draw_battery(&mut fb, pct, Some(days));
+            fb
+        };
+        assert!(count(&with_days(60, 27), Ink::Black) > count(&draw(60), Ink::Black) + 20, "digits in black");
+        assert_ne!(with_days(60, 27).as_bytes(), with_days(60, 28).as_bytes());
+        assert_eq!(drawn(&with_days(100, 99)), 49 * 18, "99d fits");
         assert!(count(&draw(10), Ink::Red) > 3, "low battery is red");
         assert_eq!(count(&draw(90), Ink::Red), 0);
         // the tip, right of the body: green only when full
-        let tip = |fb: &FrameBuffer| fb.get((r.top_left.x + 2 + BATTERY_BODY.0 + 1) as u32, (r.top_left.y + 4 + BATTERY_BODY.1 / 2) as u32);
+        let tip = |fb: &FrameBuffer| fb.get((r.top_left.x + 2 + BATTERY_BODY.0 + 1) as u32, (r.top_left.y + 10) as u32);
         assert_eq!(tip(&draw(100)), Ink::Green, "full: the tip green too");
         assert_eq!(tip(&draw(99)), Ink::Black);
     }

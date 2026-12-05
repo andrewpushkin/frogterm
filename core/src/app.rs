@@ -84,8 +84,9 @@ pub const CHARGE_REDRAW_SECS: u64 = 30 * 60;
 
 /// The stored photos' layout, kept with them: 1 plain (no veil), 2 the date
 /// left of the battery, 3 the date 14 px, 4 not bold, 5 left of the bigger
-/// battery. Photos of another layout are replaced.
-pub const STOCK_LAYOUT: u8 = 5;
+/// battery, 6 left of the wider battery (days left). Photos of another
+/// layout are replaced.
+pub const STOCK_LAYOUT: u8 = 6;
 
 /// Settings the wake logic needs.
 #[derive(Debug, Clone)]
@@ -909,7 +910,7 @@ pub fn compose(
     let sun = info.forecast.as_ref().and_then(|f| f.sun_on(today)).map(|s| (s.rise, s.set));
     draw_photo_counter(&mut fb, n, total, sync_failed);
     if let Some(mv) = r.battery_mv {
-        draw_battery(&mut fb, battery::shown_percent(mv, r.charging));
+        draw_battery(&mut fb, battery::shown_percent(mv, r.charging), None);
     }
     if let Some(text) = update {
         crate::layout::draw_update_notice(&mut fb, text);
