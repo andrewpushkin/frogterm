@@ -77,6 +77,9 @@ pub struct State {
     /// The battery is below `battery::MIN_SYNC_PERCENT` and its warning is
     /// on the panel (drawn once, not at every wake).
     pub low_battery_shown: bool,
+    /// The battery level over the last week since the last charge (the days
+    /// left in the battery icon).
+    pub battery: battery::History,
 }
 
 /// On the charger the battery on the screen is brought up to date this often.
@@ -189,6 +192,9 @@ pub struct Readings {
     /// The charger charges the battery (false when full, off power, or
     /// unknown: a board without the I2C charger).
     pub charging: bool,
+    /// Days the battery lasts at the last week's rate: worked out by the wake
+    /// from `State::battery` (the device leaves it `None`).
+    pub days_left: Option<u16>,
 }
 
 /// What one Wi-Fi session brought.
@@ -279,6 +285,7 @@ enum Outcome {
 /// long to deep-sleep (buttons stay armed). The LED is on until the device is
 /// ready for a press again, which the final beep announces.
 pub fn run(dev: &mut impl Device, state: &mut State, cfg: &Config, wake: Wake, r: Readings) -> u64 {
+    let r = note_battery(dev, state, r);
     if note_firmware(state, cfg.firmware, r.now.or_else(|| dev.clock()), cfg.by_cable) {
         log::info!("firmware {} runs for the first time", cfg.firmware);
         dev.save_state(state);
@@ -457,7 +464,22 @@ pub fn panel_resting(cfg: &Config, state: &State, now: Option<i64>) -> Option<u6
 /// panel drawn again, with or without them. No Wi-Fi, no other photo.
 /// Returns the seconds to sleep.
 pub fn redraw(dev: &mut impl Device, state: &mut State, cfg: &Config, r: Readings) -> u64 {
+    let r = note_battery(dev, state, r);
     redraw_photo(dev, state, cfg, r, true)
+}
+
+/// The battery level noted in the state's history (saved when it took a
+/// sample), and `r` with the days left it gives.
+fn note_battery(dev: &mut impl Device, state: &mut State, mut r: Readings) -> Readings {
+    let (Some(now), Some(mv)) = (r.now, r.battery_mv) else { return r };
+    let pct = battery::percent(mv);
+    if state.battery.record(now, pct, r.charging) {
+        dev.save_state(state);
+    }
+    r.days_left = state.battery.days_left(now, pct);
+    let since = state.battery.samples.first().map_or(0.0, |&(t, _)| (now - t) as f32 / 86_400.0);
+    log::info!("battery {pct} %: {:?} days left ({} samples over {since:.1} days)", r.days_left, state.battery.samples.len());
+    r
 }
 
 /// A timer wake on the charger, at `state.charge_at`, before the planned
@@ -910,7 +932,7 @@ pub fn compose(
     let sun = info.forecast.as_ref().and_then(|f| f.sun_on(today)).map(|s| (s.rise, s.set));
     draw_photo_counter(&mut fb, n, total, sync_failed);
     if let Some(mv) = r.battery_mv {
-        draw_battery(&mut fb, battery::shown_percent(mv, r.charging), None);
+        draw_battery(&mut fb, battery::shown_percent(mv, r.charging), r.days_left);
     }
     if let Some(text) = update {
         crate::layout::draw_update_notice(&mut fb, text);
@@ -996,6 +1018,8 @@ mod tests {
         saved: Option<State>,
         /// LED changes.
         leds: Vec<Led>,
+        /// The last screen shown.
+        last: Option<FrameBuffer>,
     }
 
     impl Device for Fake {
@@ -1017,6 +1041,7 @@ mod tests {
         fn show(&mut self, fb: FrameBuffer) -> Result<()> {
             self.shown.push(marker(&fb));
             self.no_wifi.push(no_wifi_icon(&fb));
+            self.last = Some(fb);
             Ok(())
         }
         fn load_screen(&mut self, slot: u8) -> Option<FrameBuffer> {
@@ -1087,7 +1112,7 @@ mod tests {
     }
 
     fn at(now: i64) -> Readings {
-        Readings { now: Some(now), battery_mv: Some(4000), room_c: Some(22.0), charging: false }
+        Readings { now: Some(now), battery_mv: Some(4000), room_c: Some(22.0), charging: false, days_left: None }
     }
 
     fn charging(now: i64) -> Readings {
@@ -1113,6 +1138,45 @@ mod tests {
         place_photo(&mut fb, &area, green, None).unwrap();
         let c = crate::layout::weather_rect().center();
         assert_eq!(fb.get(c.x as u32, c.y as u32), Ink::Green, "not lightened when stored");
+    }
+
+    /// Black pixels of the battery icon (its digits and outline).
+    fn battery_black(fb: &FrameBuffer) -> usize {
+        let r = crate::layout::battery_rect();
+        let (x0, y0) = (r.top_left.x as u32, r.top_left.y as u32);
+        (y0..y0 + r.size.height)
+            .flat_map(|y| (x0..x0 + r.size.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| fb.get(x, y) == Ink::Black)
+            .count()
+    }
+
+    #[test]
+    fn a_wake_notes_the_battery_and_shows_the_days_it_lasts() {
+        let level = |mv| battery::percent(mv);
+        // 4000 mV now (the readings of `at`); three days ago about 9 points more
+        let (mut dev, mut st) = stocked(3);
+        st.battery.samples = vec![(T0 - 3 * 86_400, level(4000) + 9), (T0 - 2 * 86_400, level(4000) + 6), (T0 - 86_400, level(4000) + 3)];
+        st.target = T0;
+        run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0));
+        assert_eq!(st.battery.samples.last(), Some(&(T0, level(4000))), "this wake's level noted");
+        assert_eq!(dev.saved.as_ref().map(|s| &s.battery), Some(&st.battery));
+        let with_days = battery_black(dev.last.as_ref().unwrap());
+        // no history yet: the same screen without the days
+        let (mut dev, mut st) = stocked(3);
+        st.target = T0;
+        run(&mut dev, &mut st, &cfg(), Wake::Timer, at(T0));
+        assert_eq!(st.battery.samples, [(T0, level(4000))]);
+        assert!(with_days > battery_black(dev.last.as_ref().unwrap()) + 20, "the days drawn in the battery");
+    }
+
+    #[test]
+    fn on_the_charger_no_days_are_shown_and_the_history_starts_over() {
+        let (mut dev, mut st) = stocked(3);
+        st.battery.samples = vec![(T0 - 86_400 * 2, 99)];
+        st.current = 1;
+        st.target = T0 + 3600;
+        redraw(&mut dev, &mut st, &cfg(), charging(T0));
+        assert!(st.battery.samples.is_empty());
     }
 
     #[test]

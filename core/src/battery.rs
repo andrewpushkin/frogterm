@@ -106,6 +106,25 @@ impl History {
         self.samples != before
     }
 
+    /// Stored: 5 bytes a sample (Unix time u32, percent), little-endian.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.samples.iter().flat_map(|&(t, p)| (t as u32).to_le_bytes().into_iter().chain([p])).collect()
+    }
+
+    pub fn from_bytes(b: &[u8]) -> History {
+        let samples = b
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .map(|c| (i64::from(u32::from_le_bytes([c[0], c[1], c[2], c[3]])), c[4]))
+            .take(MAX_SAMPLES)
+            .collect();
+        History { samples }
+    }
+
+    /// The most bytes `to_bytes` gives.
+    pub const MAX_BYTES: usize = MAX_SAMPLES * 5;
+
     /// Days until the battery is too low to sync (`MIN_SYNC_PERCENT`), at the
     /// rate it ran down over the last week (a straight line through the
     /// samples and `pct` now): `None` until a day of discharge is known.
@@ -283,6 +302,17 @@ mod tests {
         assert!(h.record(now, pct, true));
         assert!(h.samples.is_empty(), "on the charger nothing is kept");
         assert!(!h.record(now + 3600, pct, true));
+    }
+
+    #[test]
+    fn it_is_stored_in_5_bytes_a_sample() {
+        let (h, _, _) = discharge(90.0, 2.0, 7);
+        let b = h.to_bytes();
+        assert_eq!(b.len(), h.samples.len() * 5);
+        assert!(b.len() <= History::MAX_BYTES);
+        assert_eq!(History::from_bytes(&b), h);
+        assert_eq!(History::from_bytes(&[]), History::default());
+        assert_eq!(History::from_bytes(&b[..7]).samples.len(), 1, "a cut-off sample is left out");
     }
 
     #[test]

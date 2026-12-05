@@ -89,6 +89,10 @@ impl Nvs {
             updated_at: nvs.get_i64("updated_at")?,
             charge_at: nvs.get_i64("charge_at")?,
             low_battery_shown: nvs.get_u8("low_bat_shown")? == Some(1),
+            battery: {
+                let mut buf = [0u8; battery::History::MAX_BYTES];
+                battery::History::from_bytes(nvs.get_blob("bat_hist", &mut buf)?.unwrap_or_default())
+            },
         };
         let cfg = crate::settings::load(&nvs);
         Ok((Nvs { nvs, last_ap }, state, cfg))
@@ -127,6 +131,7 @@ impl Nvs {
             let _ = nvs.set_i64("refreshed", t);
         }
         let _ = nvs.set_u8("low_bat_shown", u8::from(s.low_battery_shown));
+        let _ = nvs.set_blob("bat_hist", &s.battery.to_bytes());
         let _ = match s.charge_at {
             Some(t) => nvs.set_i64("charge_at", t),
             None => nvs.remove("charge_at").map(|_| ()),
@@ -393,12 +398,12 @@ fn run_inner() -> Result<std::convert::Infallible> {
     let secs = match (next, &cfg) {
         (Next::Settings(via), _) => settings_mode(&mut dev, &mut state, via, &gestures),
         (Next::Wake(wake), Some(cfg)) => {
-            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0), charging };
+            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0), charging, days_left: None };
             with_rules(cfg, |rules| app::run(&mut dev, &mut state, rules, wake, readings))
         }
         // the photo on the panel again, with or without the boxes; nothing else
         (Next::BoxesToggled, Some(cfg)) => {
-            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0), charging };
+            let readings = Readings { now: rtc_now, battery_mv, room_c: room.map(|r| r.0), charging, days_left: None };
             with_rules(cfg, |rules| app::redraw(&mut dev, &mut state, rules, readings))
         }
         (Next::Wake(_) | Next::BoxesToggled, None) => schedule::when_time_unknown(), // not reached: no settings open settings mode
