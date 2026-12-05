@@ -281,14 +281,14 @@ impl Pen {
 /// Between sunrise and sunset in the events header.
 const SUN_GAP: i32 = 4;
 
-/// The weather columns: now, headed by the time of the sync (`synced`), with
+/// The weather columns: now, headed by the time it is drawn (`time`), with
 /// its temperature (`outdoor` when measured, else the hour's forecast, then
 /// "/" and the `room` temperature), +2 h, +6 h.
 pub fn draw_weather_box<'s>(
     fb: &mut FrameBuffer,
     forecast: Option<impl Iterator<Item = &'s HourSlot>>,
     (outdoor, room): (Option<f32>, Option<f32>),
-    synced: Option<(u8, u8)>,
+    time: Option<(u8, u8)>,
     backdrop: Backdrop,
 ) {
     let pen = Pen::new(backdrop);
@@ -305,7 +305,7 @@ pub fn draw_weather_box<'s>(
         let at = |y: i32| Point::new(cx, o.y + y);
         let c = HorizontalAlignment::Center;
         let degrees = |t: f32| t.round() as i32;
-        let now = match synced {
+        let now = match time {
             Some((h, m)) => format!("{h:02}:{m:02}"),
             None => hour_label(s.hour),
         };
@@ -1382,11 +1382,11 @@ mod tests {
     }
 
     #[test]
-    fn the_first_column_shows_the_sync_and_outdoor_slash_room() {
+    fn the_first_column_shows_the_time_and_outdoor_slash_room() {
         let s = slots(14.0);
-        let draw = |temps, synced| {
+        let draw = |temps, time| {
             let mut fb = FrameBuffer::new(Ink::Green);
-            draw_weather_box(&mut fb, Some(s.iter()), temps, synced, Backdrop::Solid);
+            draw_weather_box(&mut fb, Some(s.iter()), temps, time, Backdrop::Solid);
             fb
         };
         let plain = draw((None, None), None);
@@ -1396,7 +1396,7 @@ mod tests {
             assert_ne!(fb.as_bytes(), plain.as_bytes());
         }
         assert_ne!(draw((Some(16.0), Some(22.0)), None).as_bytes(), draw((Some(16.0), Some(23.0)), None).as_bytes(), "room");
-        assert_ne!(draw((None, None), Some((21, 30))).as_bytes(), draw((None, None), Some((21, 31))).as_bytes(), "sync time");
+        assert_ne!(draw((None, None), Some((21, 30))).as_bytes(), draw((None, None), Some((21, 31))).as_bytes(), "the time");
         // the icons evenly apart, the last column inside the box; "16/22°"
         // (moved off the edge) clear of the next column's temperature
         let last = FIRST_CX + 2 * COL_STEP;

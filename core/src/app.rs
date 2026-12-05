@@ -933,14 +933,11 @@ pub fn compose(
     // only what is still ahead: today's events not yet over, else tomorrow's
     let (events, tomorrow) = info.events_for(today);
     let agenda = calendar::agenda(events, tomorrow, now_hm);
-    // the first column: the time of the sync, outdoor (measured while fresh) / room temperature
+    // the first column: the time it is drawn (a redraw without Wi-Fi takes
+    // its hours from the stored forecast), outdoor (measured while fresh) / room temperature
     let outdoor = info.forecast.as_ref().and_then(|f| f.measured(now));
-    let synced = (info.fetched_at > 0).then(|| {
-        let secs = tz::to_local(info.fetched_at).1;
-        ((secs / 3600) as u8, (secs % 3600 / 60) as u8)
-    });
     let forecast = info.forecast.as_ref().and_then(|f| f.window(now));
-    draw_weather_box(&mut fb, forecast, (outdoor, r.room_c), synced, backdrop);
+    draw_weather_box(&mut fb, forecast, (outdoor, r.room_c), Some(now_hm), backdrop);
     // unusual humidity or strong wind at the third column (+6 h), in a tab on the box
     if let Some(ahead) = info.forecast.as_ref().and_then(|f| f.window(now)).and_then(|mut w| w.nth(2)) {
         draw_weather_tab(&mut fb, ahead);
@@ -1747,6 +1744,32 @@ mod tests {
             assert_ne!(inside(&with, r), Ink::Green, "a box is drawn there");
             assert_eq!(inside(&without, r), Ink::Green, "only the photo");
         }
+    }
+
+    #[test]
+    fn a_redraw_without_wifi_heads_the_weather_with_its_own_time() {
+        // two days of stored hours, each its own temperature
+        let slots = (0..crate::weather::HOURS as u8)
+            .map(|i| crate::weather::HourSlot {
+                hour: (10 + i) % 24,
+                temp_c: f32::from(i),
+                precip_pct: 0,
+                uv: 0.0,
+                is_day: true,
+                moon: 0.0,
+                icon: crate::weather::Icon::Clear,
+                humidity_pct: None,
+                wind_kmh: None,
+            })
+            .collect();
+        let f = Forecast { slots, ..forecast() };
+        let later = T0 + 6 * 3600 + 5 * 60;
+        let draw = |fetched_at: i64| {
+            let info = fresh_info(fetched_at, Some(f.clone()), Some((vec![], vec![])), None);
+            compose(&cfg(), FrameBuffer::new(Ink::Green), &info, later, at(later), (1, 3), false, None)
+        };
+        // drawn at 16:05 from a sync at 10:00: the same as just synced at 16:05
+        assert!(draw(T0).as_bytes() == draw(later).as_bytes(), "the hours and the time of 16:05, not 10:00");
     }
 
     #[test]
