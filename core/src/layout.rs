@@ -628,7 +628,8 @@ fn text_width(font: &FontRenderer, s: &str) -> i32 {
     font.get_rendered_dimensions(s, Point::zero(), VerticalPosition::Top).map_or(0, |d| d.advance.x)
 }
 
-/// 27x12 battery (`BATTERY_BODY`, `BATTERY_TIP`): outline, tip, fill by charge (green, red below 20 %).
+/// 27x12 battery (`BATTERY_BODY`, `BATTERY_TIP`): outline, tip, fill by charge (green, red below 20 %);
+/// full, the tip is green too.
 fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, plate: bool) {
     let ((bw, bh), (tw, th)) = (BATTERY_BODY, BATTERY_TIP);
     if plate {
@@ -638,8 +639,10 @@ fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, plate:
     }
     let body = PrimitiveStyleBuilder::new().stroke_color(Ink::Black).stroke_width(1).fill_color(Ink::White).build();
     let _ = Rectangle::new(p, Size::new(bw as u32, bh as u32)).into_styled(body).draw(t);
+    // the tip: green too once full
+    let tip = if pct >= 100 { Ink::Green } else { Ink::Black };
     let _ = Rectangle::new(p + Point::new(bw, (bh - th) / 2), Size::new(tw as u32, th as u32))
-        .into_styled(PrimitiveStyle::with_fill(Ink::Black))
+        .into_styled(PrimitiveStyle::with_fill(tip))
         .draw(t);
     // the charge inside the outline, a pixel from it
     let full = (bw - 4) as u32;
@@ -1274,6 +1277,10 @@ mod tests {
         assert_ne!(draw(87).as_bytes(), draw(30).as_bytes(), "battery level");
         assert!(count(&draw(10), Ink::Red) > 3, "low battery is red");
         assert_eq!(count(&draw(90), Ink::Red), 0);
+        // the tip, right of the body: green only when full
+        let tip = |fb: &FrameBuffer| fb.get((r.top_left.x + 2 + BATTERY_BODY.0 + 1) as u32, (r.top_left.y + 4 + BATTERY_BODY.1 / 2) as u32);
+        assert_eq!(tip(&draw(100)), Ink::Green, "full: the tip green too");
+        assert_eq!(tip(&draw(99)), Ink::Black);
     }
 
     #[test]
