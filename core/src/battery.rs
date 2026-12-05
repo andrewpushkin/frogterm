@@ -61,6 +61,78 @@ pub fn too_low_to_sync(mv: u32) -> bool {
     percent(mv) < MIN_SYNC_PERCENT
 }
 
+/// How far back the discharge is looked at.
+pub const HISTORY_SECS: i64 = 7 * 86_400;
+/// At most one sample this often (wakes come more often).
+const SAMPLE_SECS: i64 = 4 * 3600;
+/// Samples kept: a week at one every `SAMPLE_SECS`, with room to spare.
+const MAX_SAMPLES: usize = 48;
+/// A level this much above the last sample: it was charged (a reading jitters
+/// by a point or two).
+const CHARGE_RISE: u8 = 4;
+/// An estimate needs samples over at least a day…
+const MIN_SPAN_SECS: i64 = 86_400;
+/// …and at least this drop over them (points), unless they span this long.
+const MIN_DROP: f32 = 2.0;
+const LONG_SPAN_SECS: i64 = 6 * 86_400;
+/// The most days shown.
+pub const MAX_DAYS: u16 = 99;
+
+/// The battery level (`percent` of the voltage) now and then over the last
+/// week since the last charge: how fast it runs down with the device used as
+/// it is (updates, syncs, browsing), so how many days are left.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    /// (Unix time, percent), oldest first.
+    pub samples: Vec<(i64, u8)>,
+}
+
+impl History {
+    /// Notes the level at a wake. Charging (or a level that rose: charged)
+    /// starts it over. True if it changed (to be saved).
+    pub fn record(&mut self, now: i64, pct: u8, charging: bool) -> bool {
+        let before = self.samples.clone();
+        let last = self.samples.last().copied();
+        if charging || last.is_some_and(|(t, p)| now < t || pct >= p.saturating_add(CHARGE_RISE)) {
+            self.samples.clear();
+        }
+        self.samples.retain(|&(t, _)| now - t <= HISTORY_SECS);
+        if !charging && self.samples.last().is_none_or(|&(t, _)| now - t >= SAMPLE_SECS) {
+            self.samples.push((now, pct));
+            if self.samples.len() > MAX_SAMPLES {
+                self.samples.remove(0);
+            }
+        }
+        self.samples != before
+    }
+
+    /// Days until the battery is too low to sync (`MIN_SYNC_PERCENT`), at the
+    /// rate it ran down over the last week (a straight line through the
+    /// samples and `pct` now): `None` until a day of discharge is known.
+    pub fn days_left(&self, now: i64, pct: u8) -> Option<u16> {
+        let mut points: Vec<(f32, f32)> = Vec::new();
+        let first = self.samples.iter().find(|&&(t, _)| now - t <= HISTORY_SECS && t <= now)?.0;
+        let day = |t: i64| (t - first) as f32 / 86_400.0;
+        points.extend(self.samples.iter().filter(|&&(t, _)| t >= first && t < now).map(|&(t, p)| (day(t), f32::from(p))));
+        points.push((day(now), f32::from(pct)));
+        let span = now - first;
+        if span < MIN_SPAN_SECS {
+            return None;
+        }
+        // least squares: the slope in points per day
+        let n = points.len() as f32;
+        let (mx, my) = (points.iter().map(|p| p.0).sum::<f32>() / n, points.iter().map(|p| p.1).sum::<f32>() / n);
+        let sxx: f32 = points.iter().map(|p| (p.0 - mx).powi(2)).sum();
+        let sxy: f32 = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+        let per_day = -sxy / sxx;
+        if per_day * day(now) < MIN_DROP {
+            return (span >= LONG_SPAN_SECS).then_some(MAX_DAYS);
+        }
+        let usable = f32::from(pct.saturating_sub(MIN_SYNC_PERCENT));
+        Some(((usable / per_day) as u16).min(MAX_DAYS))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +182,113 @@ mod tests {
         assert!(!too_low_to_sync(3300), "5 %");
         assert!(too_low_to_sync(3000));
         assert!(!too_low_to_sync(3700));
+    }
+    const DAY: i64 = 86_400;
+    const T0: i64 = 1_796_000_000;
+
+    /// A sample every 8 h from `T0` for `days`, running down `per_day`
+    /// points a day from `start`; returns it and the time and level after.
+    fn discharge(start: f32, per_day: f32, days: i64) -> (History, i64, u8) {
+        let mut h = History::default();
+        let level = |t: i64| (start - per_day * (t - T0) as f32 / DAY as f32).round() as u8;
+        let mut t = T0;
+        while t < T0 + days * DAY {
+            h.record(t, level(t), false);
+            t += 8 * 3600;
+        }
+        (h, t, level(t))
+    }
+
+    #[test]
+    fn days_left_follow_the_last_weeks_discharge() {
+        // 2 points a day, 60 % now: 55 points left above the sync limit
+        let (h, now, pct) = discharge(74.0, 2.0, 7);
+        assert_eq!(pct, 60);
+        assert_eq!(h.days_left(now, pct), Some(27));
+        // 5 points a day from 100 %, after 3 days
+        let (h, now, pct) = discharge(100.0, 5.0, 3);
+        assert_eq!(h.days_left(now, pct), Some(16));
+    }
+
+    #[test]
+    fn a_day_of_discharge_is_needed_first() {
+        let (h, now, pct) = discharge(100.0, 3.0, 0);
+        assert_eq!(h.days_left(now, pct), None, "nothing recorded");
+        let mut h = History::default();
+        h.record(T0, 90, false);
+        assert_eq!(h.days_left(T0 + 20 * 3600, 88), None, "less than a day");
+        assert_eq!(h.days_left(T0 + DAY, 87), Some(27));
+    }
+
+    #[test]
+    fn little_drop_is_no_estimate_until_almost_a_week_then_the_most_days() {
+        let (h, now, pct) = discharge(90.0, 0.2, 3);
+        assert_eq!(h.days_left(now, pct), None);
+        let (h, now, pct) = discharge(90.0, 0.2, 7);
+        assert_eq!(h.days_left(now, pct), Some(MAX_DAYS));
+        let (h, now, pct) = discharge(100.0, 0.5, 7);
+        assert_eq!(h.days_left(now, pct), Some(MAX_DAYS), "190 days shown as the most");
+    }
+
+    #[test]
+    fn a_reading_that_jitters_still_gives_the_rate() {
+        let mut h = History::default();
+        let jitter = [0i32, 2, -1, 1, -2, 0, 1, -1];
+        for i in 0..21 {
+            let t = T0 + i * 8 * 3600;
+            let level = 80.0 - 3.0 * (t - T0) as f32 / DAY as f32;
+            h.record(t, (level.round() as i32 + jitter[i as usize % jitter.len()]) as u8, false);
+        }
+        let now = T0 + 7 * DAY;
+        let days = h.days_left(now, 59).unwrap();
+        assert!((17..=19).contains(&days), "{days}: 54 points at 3 a day");
+    }
+
+    #[test]
+    fn only_the_last_week_counts() {
+        // a week at 1 point a day, then a week at 4: 4 a day now
+        let mut h = History::default();
+        let mut t = T0;
+        let mut level = 100.0f32;
+        while t < T0 + 14 * DAY {
+            h.record(t, level.round() as u8, false);
+            level -= if t < T0 + 7 * DAY { 1.0 } else { 4.0 } / 3.0;
+            t += 8 * 3600;
+        }
+        let last = h.samples.last().unwrap().0;
+        assert!(h.samples.iter().all(|&(s, _)| last - s <= HISTORY_SECS), "older ones dropped");
+        let pct = level.round() as u8;
+        let days = h.days_left(t, pct).unwrap();
+        assert!((14..=15).contains(&days), "{days}: {} points at 4 a day", pct - MIN_SYNC_PERCENT);
+    }
+
+    #[test]
+    fn a_sample_at_most_every_4_hours() {
+        let mut h = History::default();
+        assert!(h.record(T0, 90, false));
+        assert!(!h.record(T0 + 3600, 90, false), "an hour later: not kept");
+        assert!(h.record(T0 + 4 * 3600, 89, false));
+        assert_eq!(h.samples, [(T0, 90), (T0 + 4 * 3600, 89)]);
+    }
+
+    #[test]
+    fn a_charge_starts_it_over() {
+        let (mut h, now, _) = discharge(80.0, 3.0, 5);
+        assert!(h.record(now, 95, false), "risen: charged");
+        assert_eq!(h.samples, [(now, 95)]);
+        let (mut h, now, pct) = discharge(80.0, 3.0, 5);
+        assert!(h.record(now, pct + 2, false));
+        assert!(h.samples.len() > 10, "a point or two higher is the reading's jitter");
+        let (mut h, now, pct) = discharge(80.0, 3.0, 5);
+        assert!(h.record(now, pct, true));
+        assert!(h.samples.is_empty(), "on the charger nothing is kept");
+        assert!(!h.record(now + 3600, pct, true));
+    }
+
+    #[test]
+    fn a_clock_set_back_starts_it_over() {
+        let (mut h, now, _) = discharge(80.0, 3.0, 2);
+        h.record(now - 10 * DAY, 70, false);
+        assert_eq!(h.samples, [(now - 10 * DAY, 70)]);
     }
 }
