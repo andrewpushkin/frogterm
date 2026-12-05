@@ -1748,7 +1748,7 @@ mod tests {
 
     #[test]
     fn a_redraw_without_wifi_heads_the_weather_with_its_own_time() {
-        // two days of stored hours, each its own temperature
+        // a day of stored hours, each its own temperature
         let slots = (0..crate::weather::HOURS as u8)
             .map(|i| crate::weather::HourSlot {
                 hour: (10 + i) % 24,

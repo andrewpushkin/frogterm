@@ -19,7 +19,8 @@ Spectra 6 panel) that turns it into a family photo frame:
   top-right corner,
 - **today's events** from Google Calendar (tomorrow's once today is done),
 - the **weather** now, in +2 and in +6 hours (rain chance, or the UV index when high;
-  48 hours are fetched, so offline updates show their own next hours),
+  24 hours are fetched and stored, so a press of left or right shows the next
+  hours of its own time without Wi-Fi),
 - optionally the **card spending** of one or two people (the next debit, that
   without installments, the 3 latest purchases; Cal for now, see
   `config.example.toml`),

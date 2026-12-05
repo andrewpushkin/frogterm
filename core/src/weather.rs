@@ -5,9 +5,9 @@ use serde_json::Value;
 
 /// The hours shown on screen, after the one nearest to now: now, +2 h, +6 h.
 pub const OFFSETS: [usize; 3] = [0, 2, 6];
-/// Hours fetched (today and tomorrow), so every later offline update can show
-/// its own next hours from the stored forecast.
-pub const HOURS: usize = 48;
+/// Hours fetched and stored (a day), so every later update without Wi-Fi
+/// (left or right, a scheduled one) shows its own next hours from them.
+pub const HOURS: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -243,7 +243,7 @@ mod tests {
                  "sunset":["2026-11-25T16:38","2026-11-26T16:38"]}}"#;
 
     #[test]
-    fn forecast_url_asks_for_two_days_of_local_hours() {
+    fn forecast_url_asks_for_a_day_of_local_hours() {
         let u = forecast_url(32.0853, 34.7818);
         assert!(u.starts_with("https://api.open-meteo.com/v1/forecast?"), "{u}");
         for part in [
@@ -253,7 +253,7 @@ mod tests {
             "daily=sunrise,sunset",
             "current=temperature_2m",
             "timezone=auto",
-            "forecast_hours=48",
+            "forecast_hours=24",
         ] {
             assert!(u.contains(part), "{u} lacks {part}");
         }
@@ -352,9 +352,10 @@ mod tests {
     }
 
     #[test]
-    fn a_day_old_fetch_still_covers_the_next_hours() {
+    fn a_fetch_covers_the_next_hours_for_17_hours() {
         let f = hours(HOURS as u8);
-        assert_eq!(f.window(f.start_unix + 24 * 3600).unwrap().count(), OFFSETS.len());
+        assert_eq!(f.window(f.start_unix + 17 * 3600).unwrap().count(), OFFSETS.len());
+        assert_eq!(f.window(f.start_unix + 18 * 3600).unwrap().count(), 2, "+6 h is past the stored day");
     }
 
     #[test]
