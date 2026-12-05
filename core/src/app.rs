@@ -69,7 +69,7 @@ pub struct State {
     pub plain_stock: bool,
     /// The firmware version that ran last ("" before the first).
     pub firmware: String,
-    /// When a new firmware first ran (the screen says so for 24 h).
+    /// When a new firmware first ran (the screen says so for 12 h).
     pub updated_at: Option<i64>,
     /// On the charger: when the photo on the panel is drawn again with the
     /// battery level then (every `CHARGE_REDRAW_SECS`, once more when full).
@@ -114,7 +114,7 @@ pub struct Config<'a> {
 }
 
 /// How long the screen says that the firmware was updated.
-pub const UPDATE_NOTICE_SECS: i64 = 24 * 3600;
+pub const UPDATE_NOTICE_SECS: i64 = 12 * 3600;
 
 /// A firmware version that did not run before: noted with the time (once
 /// the time is known) for the update line; flashed `by_cable`, noted without
@@ -137,13 +137,13 @@ pub fn note_firmware(state: &mut State, firmware: &str, now: Option<i64>, by_cab
     true
 }
 
-/// The line on the screen for 24 h after an update (local time), e.g.
-/// "Updated 28.11.2026 19:50 · version 112. This message will be hidden after 24h".
+/// The line on the screen for 12 h after an update (local time), e.g.
+/// "Updated 28.11.2026 19:50 · version 112. This message will be hidden after 12h".
 pub fn update_notice(state: &State, now: i64) -> Option<String> {
     let at = state.updated_at.filter(|&t| (0..UPDATE_NOTICE_SECS).contains(&(now - t)))?;
     let (d, secs) = tz::to_local(at);
     Some(format!(
-        "Updated {:02}.{:02}.{} {:02}:{:02} · version {}. This message will be hidden after 24h",
+        "Updated {:02}.{:02}.{} {:02}:{:02} · version {}. This message will be hidden after 12h",
         d.day,
         d.month,
         d.year,
@@ -1686,14 +1686,14 @@ mod tests {
     }
 
     #[test]
-    fn the_update_shows_on_the_screen_for_24_hours() {
+    fn the_update_shows_on_the_screen_for_12_hours() {
         let st = State { firmware: "112".into(), updated_at: Some(UPDATED), ..State::default() };
         assert_eq!(
             update_notice(&st, UPDATED + 60).as_deref(),
-            Some("Updated 28.11.2026 19:50 · version 112. This message will be hidden after 24h")
+            Some("Updated 28.11.2026 19:50 · version 112. This message will be hidden after 12h")
         );
-        assert!(update_notice(&st, UPDATED + 24 * 3600 - 1).is_some());
-        assert_eq!(update_notice(&st, UPDATED + 24 * 3600), None, "hidden after 24 h");
+        assert!(update_notice(&st, UPDATED + 12 * 3600 - 1).is_some());
+        assert_eq!(update_notice(&st, UPDATED + 12 * 3600), None, "hidden after 12 h");
         assert_eq!(update_notice(&State::default(), UPDATED), None);
     }
 
@@ -1713,7 +1713,7 @@ mod tests {
             )
         };
         for boxes in [true, false] {
-            let line = "Updated 28.11.2026 19:50 · version 112. This message will be hidden after 24h";
+            let line = "Updated 28.11.2026 19:50 · version 112. This message will be hidden after 12h";
             assert_ne!(draw(Some(line), boxes).as_bytes(), draw(None, boxes).as_bytes(), "boxes {boxes}");
             let r = crate::layout::update_notice_rect();
             assert!(crate::layout::small_text_width(line) < r.size.width as i32, "the whole line fits");
