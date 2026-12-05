@@ -49,7 +49,8 @@ struct Options {
     seed: Option<u64>,
     /// The PC has no sensors: pretend values to preview the header.
     room_c: Option<f32>,
-    battery_pct: Option<u8>,
+    /// Always shown (the device always has one), full unless `--battery`.
+    battery_pct: u8,
     /// Pretend the charger charges (the battery is drawn again every 30 min).
     charging: bool,
     /// No window: one wake (power-on, or this button / hold), then exit.
@@ -71,7 +72,7 @@ fn usage() -> ! {
          --opacity N      box opacity 0..100 (overrides overlay_opacity)\n\
          --seed N         fixed random seed (same photos every run)\n\
          --room C         pretend room temperature (the PC has no sensor)\n\
-         --battery P      pretend battery percentage\n\
+         --battery P      pretend battery percentage (default: 100)\n\
          --charging       pretend the charger charges (battery drawn again every 30 min)\n\
          --no-rest        refresh at once, without the panel's rest between refreshes\n\
          --once [BUTTON]  no window: one wake (power-on, or BUTTON = green, next,\n\
@@ -115,7 +116,7 @@ pub fn main(args: &[String]) -> Result<()> {
         opacity: None,
         seed: None,
         room_c: None,
-        battery_pct: None,
+        battery_pct: 100,
         charging: false,
         once: None,
         no_rest: false,
@@ -129,7 +130,7 @@ pub fn main(args: &[String]) -> Result<()> {
             "--no-rest" => o.no_rest = true,
             "--opacity" => o.opacity = Some(it.next().and_then(|v| v.parse().ok()).filter(|&v| v <= 100).unwrap_or_else(|| usage())),
             "--room" => o.room_c = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage())),
-            "--battery" => o.battery_pct = Some(it.next().and_then(|v| v.parse().ok()).filter(|&v| v <= 100).unwrap_or_else(|| usage())),
+            "--battery" => o.battery_pct = it.next().and_then(|v| v.parse().ok()).filter(|&v| v <= 100).unwrap_or_else(|| usage()),
             "--charging" => o.charging = true,
             "--seed" => o.seed = Some(it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage())),
             "--once" => o.once = Some(it.next_if(|v| !v.starts_with("--")).map(|v| parse_once(v).unwrap_or_else(|| usage()))),
@@ -278,7 +279,7 @@ impl Emulated {
             opacity: o.opacity,
             panel_rest: !o.no_rest,
             room_c: o.room_c,
-            battery_mv: o.battery_pct.map(battery_mv_for),
+            battery_mv: Some(battery_mv_for(o.battery_pct)),
             charging: o.charging,
             cfg,
             ui,
