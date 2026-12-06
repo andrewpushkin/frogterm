@@ -375,6 +375,9 @@ fn run_inner() -> Result<std::convert::Infallible> {
     }
     // busy from here on, until the panel's rest after this wake is over
     crate::board::set_led(Led::On);
+    if let Err(e) = crate::board::blink_while_wifi_on(&sysloop) {
+        log::warn!("LED blink for Wi-Fi: {e:#}");
+    }
 
     let mut board = Board::new(p.pins.gpio21, p.pins.gpio16, p.pins.gpio14)?;
     let gestures = crate::sleep::spawn_gesture_listener();

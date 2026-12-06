@@ -1,20 +1,47 @@
-//! Buzzer (GPIO45, LEDC), status LED (GPIO6, active low), battery (ADC1 GPIO1,
-//! enabled by GPIO21, divider x2), and the SD card kept off the panel's SPI bus.
+//! Buzzer (GPIO45, LEDC), status LED (GPIO6, active low; blinks while Wi-Fi
+//! is on), battery (ADC1 GPIO1, enabled by GPIO21, divider x2), and the SD
+//! card kept off the panel's SPI bus.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::Result;
+use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::gpio::{Output, OutputPin, PinDriver};
 use esp_idf_svc::sys;
+use esp_idf_svc::wifi::WifiEvent;
 use frogterm_core::app::Led;
 use frogterm_core::beep::Tone;
 
 const BUZZER_GPIO: i32 = 45;
 /// Status LED, active low; an RTC pin, so its level can be held in deep sleep.
 const LED_GPIO: i32 = 6;
-/// The LED is on (kept for the deep-sleep hold).
-static LED_ON: AtomicBool = AtomicBool::new(false);
+/// Half a blink: the LED is lit this long, then dark this long.
+const BLINK: Duration = Duration::from_millis(250);
+
+struct LedState {
+    /// On (busy) or off (ready), as set; shown whenever Wi-Fi is off, and
+    /// kept for the deep-sleep hold.
+    on: bool,
+    /// Wi-Fi started as a station / as an access point: the LED blinks.
+    sta: bool,
+    ap: bool,
+}
+
+impl LedState {
+    fn blinking(&self) -> bool {
+        self.sta || self.ap
+    }
+}
+
+/// One lock for everything that drives the LED, so the blinker never undoes
+/// a level set at the same moment.
+static LED: Mutex<LedState> = Mutex::new(LedState { on: false, sta: false, ap: false });
+
+fn led_state() -> MutexGuard<'static, LedState> {
+    LED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct Board<'d> {
     battery_enable: PinDriver<'d, Output>,
@@ -29,7 +56,7 @@ impl<'d> Board<'d> {
         sd_power.set_low()?;
         let mut sd_cs = PinDriver::output(sd_cs)?;
         sd_cs.set_high()?;
-        drive_led(LED_ON.load(Ordering::Relaxed), false);
+        drive_led(led_state().on, false);
         Ok(Self { battery_enable: PinDriver::output(battery_enable)?, _sd_power: sd_power, _sd_cs: sd_cs })
     }
 
@@ -61,16 +88,57 @@ fn drive_led(lit: bool, hold: bool) {
     }
 }
 
-/// On (busy) or off (ready); works before `Board::new` too.
+/// On (busy) or off (ready), shown at once unless Wi-Fi is on (then after
+/// it); works before `Board::new` too.
 pub fn set_led(led: Led) {
-    LED_ON.store(led == Led::On, Ordering::Relaxed);
-    drive_led(led == Led::On, false);
+    let mut s = led_state();
+    s.on = led == Led::On;
+    if !s.blinking() {
+        drive_led(s.on, false);
+    }
 }
 
 /// Before deep sleep: latch the LED (on stays on, anything else off) so it
-/// keeps its state while the chip sleeps.
+/// keeps its state while the chip sleeps; no more blinking.
 pub fn hold_led_for_sleep() {
-    drive_led(LED_ON.load(Ordering::Relaxed), true);
+    let mut s = led_state();
+    (s.sta, s.ap) = (false, false);
+    drive_led(s.on, true);
+}
+
+/// The LED blinks while Wi-Fi (station or access point) is started, then
+/// shows its set state again. Call once per wake.
+pub fn blink_while_wifi_on(sysloop: &EspSystemEventLoop) -> Result<()> {
+    let subscription = sysloop.subscribe::<WifiEvent, _>(|event| {
+        let mut s = led_state();
+        let was = s.blinking();
+        match event {
+            WifiEvent::StaStarted => s.sta = true,
+            WifiEvent::StaStopped => s.sta = false,
+            WifiEvent::ApStarted => s.ap = true,
+            WifiEvent::ApStopped => s.ap = false,
+            _ => return,
+        }
+        if was && !s.blinking() {
+            drive_led(s.on, false);
+        }
+    })?;
+    // kept for the whole wake
+    std::mem::forget(subscription);
+    crate::spawn_with_internal_stack("blink", 2048, || {
+        let mut lit = false;
+        loop {
+            {
+                let s = led_state();
+                if s.blinking() {
+                    lit = !lit;
+                    drive_led(lit, false);
+                }
+            }
+            std::thread::sleep(BLINK);
+        }
+    })?;
+    Ok(())
 }
 
 /// Plays `tones` without needing the `Board` (e.g. from the button thread).

@@ -261,7 +261,7 @@ the feature starts.
 - **Hold right 10 s**: the device joins your Wi-Fi and serves the page there;
   the panel shows its address (e.g. `http://192.168.1.23/`). If it cannot
   join: three low beeps and nothing changes.
-- The chirp comes at the 10-s mark, the LED stays on, and the panel shows the
+- The chirp comes at the 10-s mark, the LED blinks (Wi-Fi on), and the panel shows the
   network and the address. The page has every setting; Save checks them
   (the device needs `wifi_ssid`) and stores them. The Wi-Fi password and
   secret calendar links are never shown: left as they are, they stay.
@@ -320,7 +320,8 @@ in the space that was free.
 
 | LED | Meaning |
 |---|---|
-| on | busy: working (Wi-Fi sync, downloads, drawing) or the panel rests after a refresh (3 min); presses are ignored |
+| blinking | Wi-Fi is on (sync, downloads, settings mode); busy: presses are ignored |
+| on | busy: working (drawing) or the panel rests after a refresh (3 min); presses are ignored |
 | off | ready: a press is done right away |
 
 - **Green button**: always syncs over Wi-Fi: the weather and today's and
