@@ -70,11 +70,8 @@ const MAX_SAMPLES: usize = 48;
 /// A level this much above the last sample: it was charged (a reading jitters
 /// by a point or two).
 const CHARGE_RISE: u8 = 4;
-/// An estimate needs samples over at least a day…
+/// An estimate needs samples over at least a day.
 const MIN_SPAN_SECS: i64 = 86_400;
-/// …and at least this drop over them (points), unless they span this long.
-const MIN_DROP: f32 = 2.0;
-const LONG_SPAN_SECS: i64 = 6 * 86_400;
 /// The most days shown.
 pub const MAX_DAYS: u16 = 99;
 
@@ -144,8 +141,9 @@ impl History {
         let sxx: f32 = points.iter().map(|p| (p.0 - mx).powi(2)).sum();
         let sxy: f32 = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
         let per_day = -sxy / sxx;
-        if per_day * day(now) < MIN_DROP {
-            return (span >= LONG_SPAN_SECS).then_some(MAX_DAYS);
+        // no drop yet (or the reading rose a little): the most days
+        if per_day <= 0.0 {
+            return Some(MAX_DAYS);
         }
         let usable = f32::from(pct.saturating_sub(MIN_SYNC_PERCENT));
         Some(((usable / per_day) as u16).min(MAX_DAYS))
@@ -240,13 +238,18 @@ mod tests {
     }
 
     #[test]
-    fn little_drop_is_no_estimate_until_almost_a_week_then_the_most_days() {
-        let (h, now, pct) = discharge(90.0, 0.2, 3);
-        assert_eq!(h.days_left(now, pct), None);
-        let (h, now, pct) = discharge(90.0, 0.2, 7);
+    fn after_a_day_there_is_always_an_estimate_little_drop_the_most_days() {
+        // a slow battery shows a number after a day too (not only after a week)
+        let (h, now, pct) = discharge(90.0, 0.2, 1);
         assert_eq!(h.days_left(now, pct), Some(MAX_DAYS));
+        let (h, now, pct) = discharge(90.0, 0.0, 1);
+        assert_eq!(h.days_left(now, pct), Some(MAX_DAYS), "no drop yet");
         let (h, now, pct) = discharge(100.0, 0.5, 7);
         assert_eq!(h.days_left(now, pct), Some(MAX_DAYS), "190 days shown as the most");
+        // 83 points at a point a day (whole-percent readings: roughly)
+        let (h, now, pct) = discharge(90.0, 1.0, 2);
+        let days = h.days_left(now, pct).unwrap();
+        assert!((70..=95).contains(&days), "{days}");
     }
 
     #[test]
