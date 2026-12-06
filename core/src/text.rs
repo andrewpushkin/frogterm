@@ -109,9 +109,15 @@ enum Class {
     Neutral,
 }
 
+/// Left-to-right mark: an invisible letter that sets a line's direction.
+pub const LRM: char = '\u{200E}';
+/// Right-to-left mark (see `LRM`).
+pub const RLM: char = '\u{200F}';
+
 fn classify(ch: char) -> Class {
     match ch {
-        '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}' => Class::Hebrew,
+        '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}' | RLM => Class::Hebrew,
+        LRM => Class::Ltr,
         c if c.is_alphanumeric() => Class::Ltr,
         _ => Class::Neutral,
     }

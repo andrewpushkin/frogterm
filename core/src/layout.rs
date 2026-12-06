@@ -23,7 +23,7 @@ use crate::calendar::DayEvent;
 use crate::date::Date;
 use crate::framebuf::{FrameBuffer, Ink, HEIGHT, WIDTH};
 use crate::spend::{shekels, Spend};
-use crate::text::{draw_mixed, draw_with_latin, is_rtl, width_with_latin, ASCENT};
+use crate::text::{draw_mixed, draw_with_latin, is_rtl, width_with_latin, ASCENT, LRM, RLM};
 use crate::weather::{HourSlot, Icon};
 
 /// Icons are drawn inside an `ICON_SIZE`×`ICON_SIZE` square.
@@ -103,6 +103,13 @@ const ROW_BASE: i32 = 35;
 const ROW_H: i32 = 17;
 const TEXT_TOP: i32 = 15;
 const TEXT_H: i32 = 20;
+/// The events box's left side (date, times, messages) and right side of the
+/// titles: close to the border.
+const EVENTS_PAD: i32 = 3;
+/// Between a time's start, "-" and end (ink to ink).
+const TIME_DASH_GAP: i32 = 1;
+/// Between the time column (its widest ink) and the titles.
+const TIME_TITLE_GAP: i32 = 4;
 
 /// From this UV index on (WHO: "high") the UV is shown when it does not rain.
 pub const UV_HIGH: f32 = 6.0;
@@ -153,6 +160,63 @@ pub fn event_time_label(e: &DayEvent) -> String {
         (Some((h, m)), Some((eh, em))) => format!("{h:02}:{m:02}-{eh:02}:{em:02}"),
         (Some((h, m)), None) => format!("{h:02}:{m:02}-..."),
     }
+}
+
+/// The pieces of a time label and where each starts (from the label's x):
+/// "13:00", "-", "14:00" set `TIME_DASH_GAP` apart by their ink, closer
+/// than the font sets them; "all day" as is.
+fn time_pieces(label: &str) -> Vec<(&str, i32)> {
+    let Some((from, to)) = label.split_once('-') else { return vec![(label, 0)] };
+    let mut pieces = vec![(from, 0)];
+    for piece in ["-", to] {
+        let (prev, x) = *pieces.last().expect("not empty");
+        let next = x + ink_span(prev).1 + TIME_DASH_GAP - ink_span(piece).0;
+        pieces.push((piece, next));
+    }
+    pieces
+}
+
+/// Where the time label's ink ends (from the label's x).
+fn time_width(label: &str) -> i32 {
+    time_pieces(label).last().map_or(0, |&(s, x)| x + ink_span(s).1)
+}
+
+/// Columns of the ink of `s` in `ROW_FONT`: first, and one past the last.
+fn ink_span(s: &str) -> (i32, i32) {
+    ROW_FONT
+        .get_rendered_dimensions(s, Point::zero(), VerticalPosition::Baseline)
+        .ok()
+        .and_then(|d| d.bounding_box)
+        .map_or((0, 0), |b| (b.top_left.x, b.top_left.x + b.size.width as i32))
+}
+
+/// `title` in at most `lines` rows `width` wide: the words that fit in the
+/// first, the rest in the second (too long for it: clipped when drawn); a
+/// word too long for a row is cut where the row ends.
+fn wrap_title(title: &str, width: i32, lines: usize) -> Vec<String> {
+    let title = title.trim();
+    if lines < 2 || row_width(title) <= width {
+        return vec![title.to_string()];
+    }
+    let fits = |s: &str| row_width(s) <= width;
+    // the longest run of whole words that fits; none: as many letters as fit
+    let mut cut = title.char_indices().filter(|&(_, c)| c == ' ').map(|(i, _)| i).take_while(|&i| fits(&title[..i])).last();
+    if cut.is_none() {
+        cut = title.char_indices().map(|(i, _)| i).skip(1).take_while(|&i| fits(&title[..i])).last();
+    }
+    let Some(cut) = cut else { return vec![title.to_string()] };
+    // the second row reads in the title's direction, whatever letter it starts with
+    let rest = title[cut..].trim_start();
+    let mark = if is_rtl(title) { RLM } else { LRM };
+    let rest = if is_rtl(rest) == is_rtl(title) { rest.to_string() } else { format!("{mark}{rest}") };
+    vec![title[..cut].trim_end().to_string(), rest]
+}
+
+/// The events' titles: x in the box and width. They start just after the
+/// widest possible time label.
+fn title_column() -> (i32, i32) {
+    let x = EVENTS_PAD + time_width("00:00-00:00") + TIME_TITLE_GAP;
+    (x, EVENTS_W as i32 - x - EVENTS_PAD)
 }
 
 /// Bottom-left box.
@@ -334,7 +398,7 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
     let mut t = frame(fb, &r, backdrop);
     let at = |x: i32, y: i32| o + Point::new(x, y);
     let (day, day_ink) = if info.tomorrow { ("Tomorrow", Ink::Blue) } else { (info.date, Ink::Black) };
-    pen.text_on(&mut t, &TITLE_FONT, day, at(PAD, HEADER_BASE), HorizontalAlignment::Left, day_ink);
+    pen.text_on(&mut t, &TITLE_FONT, day, at(EVENTS_PAD, HEADER_BASE), HorizontalAlignment::Left, day_ink);
     // right side, drawn right to left: sunrise and sunset, or the place
     // (which may be Cyrillic or Hebrew) when they are not known
     let mut right = r.size.width as i32 - PAD;
@@ -357,29 +421,39 @@ pub fn draw_events_box(fb: &mut FrameBuffer, info: &EventsInfo, backdrop: Backdr
 
     let events = match info.events {
         None => {
-            pen.text_on(&mut t, &TITLE_FONT, "calendar unavailable", at(PAD, ROW_BASE + 8), HorizontalAlignment::Left, Ink::Black);
+            pen.text_on(&mut t, &TITLE_FONT, "calendar unavailable", at(EVENTS_PAD, ROW_BASE + 8), HorizontalAlignment::Left, Ink::Black);
             return;
         }
         Some([]) => {
-            pen.text_on(&mut t, &TITLE_FONT, "No more events today", at(PAD, ROW_BASE + 8), HorizontalAlignment::Left, Ink::Black);
+            pen.text_on(&mut t, &TITLE_FONT, "No more events today", at(EVENTS_PAD, ROW_BASE + 8), HorizontalAlignment::Left, Ink::Black);
             return;
         }
         Some(e) => e,
     };
-    // titles start just after the widest possible time label
-    let title_x = PAD + text_width(&ROW_FONT, "00:00-00:00") + 6;
+    let (title_x, title_w) = title_column();
     let shown = if events.len() > EVENT_ROWS { EVENT_ROWS - 1 } else { events.len() };
-    for (i, e) in events.iter().take(shown).enumerate() {
-        let base = ROW_BASE + ROW_H * i as i32;
+    // rows left over (no "more" line) let long titles take a second row, first come first served
+    let mut spare = EVENT_ROWS - shown - usize::from(shown < events.len());
+    let mut row: i32 = 0;
+    for e in events.iter().take(shown) {
+        let base = ROW_BASE + ROW_H * row;
         let time = event_time_label(e);
         let ink = if e.start.is_some() { Ink::Black } else { Ink::Red };
-        pen.text_on(&mut t, &ROW_FONT, &time, at(PAD, base), HorizontalAlignment::Left, ink);
-        // titles are clipped at the box edge
-        let row = Rectangle::new(at(title_x, base - TEXT_TOP), Size::new(r.size.width - title_x as u32 - PAD as u32, TEXT_H as u32));
-        pen.row(&mut t.clipped(&row), &e.title, at(title_x, base), Ink::Black);
+        for (piece, x) in time_pieces(&time) {
+            pen.text_on(&mut t, &ROW_FONT, piece, at(EVENTS_PAD + x, base), HorizontalAlignment::Left, ink);
+        }
+        let lines = wrap_title(&e.title, title_w, 1 + spare);
+        spare -= lines.len() - 1;
+        for line in lines {
+            let base = ROW_BASE + ROW_H * row;
+            // titles are clipped at the box edge
+            let clip = Rectangle::new(at(title_x, base - TEXT_TOP), Size::new(title_w as u32, TEXT_H as u32));
+            pen.row(&mut t.clipped(&clip), &line, at(title_x, base), Ink::Black);
+            row += 1;
+        }
     }
     if shown < events.len() {
-        let base = ROW_BASE + ROW_H * shown as i32;
+        let base = ROW_BASE + ROW_H * row;
         let more = format!("+{} more", events.len() - shown);
         pen.text_on(&mut t, &ROW_FONT, &more, at(title_x, base), HorizontalAlignment::Left, Ink::Blue);
     }
@@ -1068,6 +1142,67 @@ mod tests {
     }
 
     #[test]
+    fn times_are_set_tight_around_the_dash() {
+        for label in ["13:00-14:00", "08:05-08:50", "22:00-..."] {
+            let p = time_pieces(label);
+            assert_eq!(p.iter().map(|&(s, _)| s).collect::<String>(), label);
+            for w in p.windows(2) {
+                let ((a, ax), (b, bx)) = (w[0], w[1]);
+                assert_eq!(bx + ink_span(b).0 - (ax + ink_span(a).1), TIME_DASH_GAP, "{label}: {a:?} to {b:?}");
+            }
+            assert!(time_width(label) < text_width(&ROW_FONT, label), "{label} is narrower than the font sets it");
+        }
+        assert_eq!(time_pieces("all day"), vec![("all day", 0)]);
+        assert!(time_width("00:00-00:00") >= time_width("11:11-11:11"), "the widest label sets the column");
+    }
+
+    #[test]
+    fn long_titles_take_two_rows_cut_between_words() {
+        let w = 120;
+        assert_eq!(wrap_title("Music", w, 2), vec!["Music"], "fits: one row");
+        assert_eq!(wrap_title("Dentist appointment downtown", w, 1), vec!["Dentist appointment downtown"], "no room: clipped");
+        let two = wrap_title("Dentist appointment downtown", w, 2);
+        assert_eq!(two.len(), 2);
+        assert!(row_width(&two[0]) <= w && !two[0].ends_with(' ') && !two[1].starts_with(' '));
+        assert_eq!(format!("{} {}", two[0], two[1]), "Dentist appointment downtown");
+        // one long word: cut where the row ends
+        let word = wrap_title("Supercalifragilisticexpialidocious", w, 2);
+        assert!(row_width(&word[0]) <= w && word.concat() == "Supercalifragilisticexpialidocious", "{word:?}");
+    }
+
+    #[test]
+    fn a_wrapped_row_keeps_the_titles_direction() {
+        let w = title_column().1;
+        let two = wrap_title("Иврит / Язык (שפה) - учитель", w, 2);
+        assert_eq!(two[1].chars().next(), Some(LRM), "{two:?}");
+        assert!(!is_rtl(&two[1]));
+        let he = wrap_title("תור טלפוני לד\"ר כהן ופגישה ארוכה Dr Cohen", w, 2);
+        assert!(is_rtl(&he[1]), "{he:?}");
+    }
+
+    #[test]
+    fn spare_rows_let_a_long_title_wrap() {
+        let long = |n| {
+            let mut v = events(n);
+            v[0].title = "Very long title that cannot fit in one row".into();
+            v[1].title = "Music".into();
+            v
+        };
+        let rows_used = |fb: &FrameBuffer| {
+            let r = events_rect();
+            let (x0, y0) = (r.top_left.x as u32, r.top_left.y as u32);
+            (0..EVENT_ROWS as i32)
+                .filter(|i| {
+                    let top = (ROW_BASE + ROW_H * i - 12) as u32;
+                    (top..top + 12).any(|dy| (3..r.size.width - 3).any(|dx| fb.get(x0 + dx, y0 + dy) == Ink::Black))
+                })
+                .count()
+        };
+        assert_eq!(rows_used(&agenda(Some(&long(2)))), 3, "the title's second row");
+        assert_eq!(rows_used(&agenda(Some(&long(4)))), 4, "no spare row: still four events");
+    }
+
+    #[test]
     fn the_boxes_in_a_row_cover_at_most_20_percent() {
         let (e, w) = (events_rect(), weather_rect());
         let (c, d) = (spend_rect(0, 2), spend_rect(1, 2));
@@ -1141,7 +1276,7 @@ mod tests {
         // sunset and sunrise (time, 1, glyph 11, `SUN_GAP` each), 4 px apart
         let sun = 2 * (text_width(&SMALL_FONT, "00:00") + 1 + 11) + SUN_GAP;
         for day in ["Wed 30", "Tomorrow"] {
-            let need = PAD + text_width(&TITLE_FONT, day) + 4 + sun + PAD;
+            let need = EVENTS_PAD + text_width(&TITLE_FONT, day) + 4 + sun + PAD;
             assert!(need <= EVENTS_W as i32, "{day:?} needs {need} px");
         }
     }
