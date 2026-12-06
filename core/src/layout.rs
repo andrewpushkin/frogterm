@@ -522,7 +522,8 @@ pub fn battery_rect() -> Rectangle {
 }
 
 /// The battery icon, filled by `pct`: green, red below 20 %; over the fill
-/// the days left (`battery::History::days_left`), e.g. "23d", once known.
+/// the days left (`battery::History::days_left`), e.g. "23d", or "--" until
+/// they are known (the first day after a charge or a firmware without them).
 pub fn draw_battery(fb: &mut FrameBuffer, pct: u8, days: Option<u16>) {
     let r = battery_rect();
     let mut t = fb.clipped(&r);
@@ -633,7 +634,7 @@ fn text_width(font: &FontRenderer, s: &str) -> i32 {
 }
 
 /// 47x16 battery (`BATTERY_BODY`, `BATTERY_TIP`): outline, tip, fill by charge (green, red below 20 %);
-/// full, the tip is green too; the `days` left in the middle.
+/// full, the tip is green too; the `days` left in the middle ("--" unknown).
 fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, days: Option<u16>, plate: bool) {
     let ((bw, bh), (tw, th)) = (BATTERY_BODY, BATTERY_TIP);
     if plate {
@@ -655,18 +656,17 @@ fn battery_icon<D: DrawTarget<Color = Ink>>(t: &mut D, p: Point, pct: u8, days: 
         let ink = if pct < 20 { Ink::Red } else { Ink::Green };
         let _ = Rectangle::new(p + Point::new(2, 2), Size::new(w, (bh - 4) as u32)).into_styled(PrimitiveStyle::with_fill(ink)).draw(t);
     }
-    if let Some(days) = days {
-        // a pixel below the middle: the digits' box has room for descenders
-        let mid = p + Point::new(bw / 2, bh / 2 + 1);
-        let _ = BATTERY_FONT.render_aligned(
-            format!("{days}d").as_str(),
-            mid,
-            VerticalPosition::Center,
-            HorizontalAlignment::Center,
-            FontColor::Transparent(Ink::Black),
-            t,
-        );
-    }
+    let label = days.map_or_else(|| "--".to_string(), |d| format!("{d}d"));
+    // a pixel below the middle: the digits' box has room for descenders
+    let mid = p + Point::new(bw / 2, bh / 2 + 1);
+    let _ = BATTERY_FONT.render_aligned(
+        label.as_str(),
+        mid,
+        VerticalPosition::Center,
+        HorizontalAlignment::Center,
+        FontColor::Transparent(Ink::Black),
+        t,
+    );
 }
 
 /// 16x13 Wi-Fi signal (black) struck through in red: the last sync failed.
@@ -1297,7 +1297,16 @@ mod tests {
             draw_battery(&mut fb, pct, Some(days));
             fb
         };
-        assert!(count(&with_days(60, 27), Ink::Black) > count(&draw(60), Ink::Black) + 20, "digits in black");
+        // black inside the body (not its outline): the days, or "--" until they are known
+        let inner = |fb: &FrameBuffer| {
+            let p = r.top_left + Point::new(2, 2);
+            (p.y + 1..p.y + BATTERY_BODY.1 - 1)
+                .flat_map(|y| (p.x + 1..p.x + BATTERY_BODY.0 - 1).map(move |x| (x, y)))
+                .filter(|&(x, y)| fb.get(x as u32, y as u32) == Ink::Black)
+                .count()
+        };
+        assert!(inner(&draw(60)) > 4, "-- while the days are not known yet");
+        assert!(inner(&with_days(60, 27)) > inner(&draw(60)) + 20, "digits in black");
         assert_ne!(with_days(60, 27).as_bytes(), with_days(60, 28).as_bytes());
         assert_eq!(drawn(&with_days(100, 99)), 49 * 18, "99d fits");
         assert!(count(&draw(10), Ink::Red) > 3, "low battery is red");
